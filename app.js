@@ -152,16 +152,19 @@ const S = {
   view: { cmd: store('view-cmd') || 'details', cat: store('view-cat') || 'details' },
   fin: { year: THIS_YEAR, cat: '' },
   dash: { year: THIS_YEAR, trim: '', termine: false, offert: false },
-  catQ: ''
+  catQ: '',
+  params: {}
 };
 
 async function loadAll() {
-  const [c, a, d] = await Promise.all([
+  const [c, a, d, p] = await Promise.all([
     sb.from('commandes').select('*').order('created_at', { ascending: false }),
     sb.from('articles').select('*').order('nom').order('version', { nullsFirst: true }).order('taille', { nullsFirst: true }),
-    sb.from('depenses').select('*').order('date_achat', { ascending: false })
+    sb.from('depenses').select('*').order('date_achat', { ascending: false }),
+    sb.from('parametres').select('*')
   ]);
   for (const r of [c, a, d]) if (r.error) throw r.error;
+  S.params = Object.fromEntries((p.data || []).map(r => [r.cle, r.valeur]));
   S.commandes = c.data; S.articles = sortArticles(a.data); S.depenses = d.data; S.loaded = true;
 }
 const SIZE_RANK = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'A5', 'A4', 'JDC'];
@@ -500,6 +503,7 @@ function viewCommande(id) {
         <button class="step ${c.statut === 'Vendu' ? 'cur' : ''}" data-act="set-status" data-v="Vendu">${I.bag} Vendu</button>
         <button class="step ${c.statut === 'Offert' ? 'cur' : ''}" data-act="set-status" data-v="Offert">${I.gift} Offert</button>
       </div>
+      ${!['Vendu', 'Offert'].includes(c.statut) && c.prix_vente != null ? `<button class="btn primary pay-btn" data-act="pay" data-id="${c.id}">${I.euro} Encaisser · QR virement ${eur(montant(c))}</button>` : ''}
       ${ACTIFS.includes(c.statut) ? `<div class="progress-row" style="margin-top:6px"><div class="progress"><i style="width:${Math.max(s.p, 4)}%"></i></div><small>${s.p}%</small></div>` : ''}
     </div>
 
@@ -1008,6 +1012,7 @@ function confirmBox(text, okLabel = 'Supprimer') {
 function openSettings() {
   const m = modal(`<h2>Paramètres</h2>
     <div class="card" style="overflow:hidden">
+      <button class="menu-item" data-m="pay">${I.euro} Paiement par QR code (IBAN)</button>
       <button class="menu-item" data-m="refresh">${I.refresh} Actualiser les données</button>
       <button class="menu-item" data-m="csv-c">${I.download} Exporter les commandes (Excel)</button>
       <button class="menu-item" data-m="csv-d">${I.download} Exporter les dépenses (Excel)</button>
@@ -1018,6 +1023,7 @@ function openSettings() {
   m.addEventListener('click', async e => {
     const b = e.target.closest('[data-m]'); if (!b) return; m.remove();
     const k = b.dataset.m;
+    if (k === 'pay') openPaySettings();
     if (k === 'refresh') { await loadAll(); route(); toast('Données à jour'); }
     if (k === 'csv-c') exportCsv('commandes', S.commandes, ['id', 'type', 'article', 'version', 'taille', 'quantite', 'nb_tissus', 'tissu1', 'tissu2', 'delai', 'statut', 'cliente', 'note', 'cercle', 'prix_vente', 'date_vente', 'created_at']);
     if (k === 'csv-d') exportCsv('depenses', S.depenses, ['date_achat', 'categorie', 'fournisseur', 'ref', 'article', 'quantite', 'prix_unitaire', 'prix_total']);
@@ -1069,6 +1075,110 @@ async function viewLogin(mode) {
       if (error) return msg(error.message === 'Invalid login credentials' ? 'E-mail ou mot de passe incorrect.' : error.message === 'Email not confirmed' ? "Confirme d'abord ton adresse via l'e-mail reçu." : error.message, true);
     }
   });
+}
+
+/* ============================ Paiement par QR (virement SEPA / EPC) ============================ */
+let _qrLib;
+function loadQrLib() {
+  if (window.qrcode) return Promise.resolve(window.qrcode);
+  return _qrLib ||= new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = '/qrcode.js';
+    s.onload = () => res(window.qrcode); s.onerror = () => { _qrLib = null; rej(new Error('QR indisponible hors ligne')); };
+    document.head.appendChild(s);
+  });
+}
+const cleanIban = v => String(v || '').replace(/\s+/g, '').toUpperCase();
+const fmtIban = v => cleanIban(v).replace(/(.{4})/g, '$1 ').trim();
+function ibanValid(v) {
+  const s = cleanIban(v);
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(s)) return false;
+  const r = (s.slice(4) + s.slice(0, 4)).replace(/[A-Z]/g, c => c.charCodeAt(0) - 55);
+  let m = 0; for (const ch of r) m = (m * 10 + Number(ch)) % 97;
+  return m === 1;
+}
+const ascii = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\x20-\x7E]/g, '');
+// Format EPC069-12 (QR « Scan & Pay » reconnu par les apps bancaires belges et européennes)
+function epcPayload({ nom, iban, bic, montant, texte }) {
+  return ['BCD', '002', '1', 'SCT', (bic || '').trim().toUpperCase(), ascii(nom).slice(0, 70), cleanIban(iban),
+    montant > 0 ? 'EUR' + Number(montant).toFixed(2) : '', '', '', ascii(texte).slice(0, 140)].join('\n');
+}
+async function qrSvg(text) {
+  const qrcode = await loadQrLib();
+  const q = qrcode(0, 'M'); q.addData(text, 'Byte'); q.make();
+  return q.createSvgTag({ cellSize: 6, margin: 3, scalable: true });
+}
+const payCfg = () => S.params.paiement || {};
+
+function openPaySettings(after) {
+  const p = payCfg();
+  const m = modal(`<h2>Paiement par QR code</h2>
+    <p class="muted" style="margin-top:-4px">Ces infos servent à créer le QR code que ta cliente scanne avec l'app de sa banque. Elles restent dans ta base, réservée à vos comptes.</p>
+    <form id="pay-form" class="form" style="padding:0" autocomplete="off">
+      <div class="field"><label for="p-nom">Nom du bénéficiaire (tel qu'à la banque)</label><input id="p-nom" value="${esc(p.nom || '')}" placeholder="Ex. Laurence Dupont" required></div>
+      <div class="field"><label for="p-iban">IBAN</label><input id="p-iban" value="${esc(fmtIban(p.iban || ''))}" placeholder="BE00 0000 0000 0000" autocapitalize="characters" required></div>
+      <div class="field"><label for="p-bic">BIC <span class="muted">(facultatif)</span></label><input id="p-bic" value="${esc(p.bic || '')}" autocapitalize="characters"></div>
+      <div class="field"><label for="p-com">Début de la communication</label><input id="p-com" value="${esc(p.prefixe ?? 'Laurelli Couture')}"></div>
+      <div id="p-err"></div>
+      <button class="btn primary">Enregistrer</button>
+    </form>`);
+  $('#p-iban', m).addEventListener('change', e => { e.target.value = fmtIban(e.target.value); });
+  $('#pay-form', m).addEventListener('submit', async e => {
+    e.preventDefault();
+    const v = { nom: $('#p-nom', m).value.trim(), iban: cleanIban($('#p-iban', m).value), bic: $('#p-bic', m).value.trim().toUpperCase(), prefixe: $('#p-com', m).value.trim() };
+    if (!ibanValid(v.iban)) { $('#p-err', m).innerHTML = '<div class="msg-err">Cet IBAN ne semble pas valide. Vérifie les chiffres.</div>'; return; }
+    const { error } = await sb.from('parametres').upsert({ cle: 'paiement', valeur: v, updated_at: new Date().toISOString() });
+    if (error) { toast('Erreur : ' + error.message); return; }
+    S.params.paiement = v; m.remove(); toast('Coordonnées bancaires enregistrées');
+    if (after) after();
+  });
+}
+
+async function openPayment(id) {
+  const c = S.commandes.find(x => x.id === id); if (!c) return;
+  if (!payCfg().iban) { openPaySettings(() => openPayment(id)); return; }
+  const others = S.commandes.filter(x => x.id !== id && c.cliente && x.cliente === c.cliente && !['Vendu', 'Offert'].includes(x.statut) && x.prix_vente != null);
+  const sel = new Set([id]);
+  const m = modal(`<div class="pay">
+    <h2>Paiement${c.cliente ? ' · ' + esc(c.cliente) : ''}</h2>
+    <div class="qr-box" id="qr-box"><div class="muted">Création du QR code…</div></div>
+    <div class="pay-amount"><label for="pay-m">Montant</label><div class="amt"><input id="pay-m" inputmode="decimal"><span>€</span></div></div>
+    <div class="pay-com" id="pay-com"></div>
+    ${others.length ? `<div class="pay-others"><div class="flabel" style="margin-bottom:6px">Ajouter d'autres commandes de ${esc(c.cliente)}</div>
+      ${[c, ...others].map(o => `<label class="pay-line"><input type="checkbox" value="${o.id}" ${o.id === id ? 'checked' : ''}><span>${esc(o.article)}${o.taille ? ' ' + esc(o.taille) : ''}${qte(o) > 1 ? ' ×' + qte(o) : ''} <small class="muted">#${o.id} · ${esc(st(o.statut).short)}</small></span><b>${eur(montant(o))}</b></label>`).join('')}</div>` : ''}
+    <p class="hint">Ta cliente ouvre l'app de sa banque, choisit « Scanner un QR code » et valide le virement.</p>
+    <div class="btn-row"><button class="btn ghost" data-r="close">Fermer</button><button class="btn primary" data-r="sold">${I.bag} Payé : marquer vendu</button></div>
+    <button class="link-btn small" data-r="cfg">Modifier mes coordonnées bancaires</button>
+  </div>`);
+  const amt = $('#pay-m', m);
+  let manual = false;
+  const items = () => S.commandes.filter(x => sel.has(x.id));
+  const texte = () => `${payCfg().prefixe ?? 'Laurelli Couture'} ${items().map(x => `#${x.id}`).join(' ')} ${items().length === 1 ? c.article : items().length + ' articles'}`.trim();
+  async function refresh() {
+    if (!manual) amt.value = items().reduce((s, x) => s + montant(x), 0).toFixed(2).replace('.', ',');
+    const val = num(amt.value) || 0;
+    $('#pay-com', m).innerHTML = `<span>Communication</span><b>${esc(ascii(texte()))}</b><span>Bénéficiaire</span><b>${esc(payCfg().nom)} · ${esc(fmtIban(payCfg().iban))}</b>`;
+    try { $('#qr-box', m).innerHTML = await qrSvg(epcPayload({ ...payCfg(), montant: val, texte: texte() })); }
+    catch (err) { $('#qr-box', m).innerHTML = `<div class="msg-err">${esc(err.message)}</div>`; }
+  }
+  amt.addEventListener('input', () => { manual = true; clearTimeout(amt._t); amt._t = setTimeout(refresh, 250); });
+  m.addEventListener('change', e => { if (e.target.type === 'checkbox') { const v = Number(e.target.value); e.target.checked ? sel.add(v) : sel.delete(v); manual = false; refresh(); } });
+  m.addEventListener('click', async e => {
+    const b = e.target.closest('[data-r]'); if (!b) return;
+    if (b.dataset.r === 'close') m.remove();
+    if (b.dataset.r === 'cfg') { m.remove(); openPaySettings(() => openPayment(id)); }
+    if (b.dataset.r === 'sold') {
+      b.disabled = true;
+      const ids = [...sel]; const d = today();
+      for (const x of items()) {
+        const upd = { statut: 'Vendu', date_vente: x.date_vente || d };
+        const { error } = await sb.from('commandes').update(upd).eq('id', x.id);
+        if (error) { toast('Erreur : ' + error.message); b.disabled = false; return; }
+        Object.assign(x, upd);
+      }
+      m.remove(); toast(ids.length > 1 ? `${ids.length} commandes vendues` : 'Commande vendue'); route();
+    }
+  });
+  refresh();
 }
 
 /* ============================ Routeur ============================ */
@@ -1154,6 +1264,7 @@ document.addEventListener('click', async e => {
       Object.assign(c, upd); route(); toast(`Statut : ${st(v).short}`); break;
     }
     case 'dup': location.hash = `#/dupliquer/${t.dataset.id}`; break;
+    case 'pay': openPayment(Number(t.dataset.id)); break;
     case 'del-order': {
       const id = Number(t.dataset.id); if (!await confirmBox(`Supprimer la commande #${id} ?`)) return;
       const c = S.commandes.find(x => x.id === id);

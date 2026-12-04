@@ -378,3 +378,21 @@ table.dt{border-collapse:collapse;width:100%;font-size:14px;min-width:560px}
 @media (max-width:420px){.hero-kpi .name{font-size:22px}.kpis.five .kpi .v{font-size:19px}.kpis.five .kpi{padding:12px}}
 .table-wrap.pad table.dt{min-width:0;font-size:13.5px}
 .table-wrap.pad .dt th,.table-wrap.pad .dt td{padding:9px 7px}
+
+/* ---------- Paiement QR ---------- */
+.pay-btn{width:100%;margin-top:10px}
+.pay h2{margin-bottom:10px}
+.qr-box{background:#fff;border-radius:18px;padding:12px;display:grid;place-items:center;min-height:240px;box-shadow:var(--shadow);margin:0 auto;max-width:300px}
+.qr-box svg{width:100%;height:auto;max-width:276px;display:block}
+.pay-amount{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 8px}
+.pay-amount label{font-weight:800;color:var(--ink-2)}
+.amt{display:flex;align-items:center;gap:6px;background:#fff;border:1.5px solid var(--line);border-radius:14px;padding:4px 12px}
+.amt input{border:none;outline:none;font-size:26px;font-weight:800;width:130px;text-align:right;background:none;color:var(--olive-900)}
+.amt span{font-size:22px;font-weight:800;color:var(--olive-800)}
+.pay-com{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:13px;background:var(--anis-3);border-radius:12px;padding:10px 12px}
+.pay-com span{color:var(--ink-3);font-weight:700}
+.pay-com b{word-break:break-word}
+.pay-others{margin-top:12px;display:grid;gap:6px}
+.pay-line{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;background:#fff;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;font-weight:700;font-size:14.5px}
+.pay-line input{width:20px;height:20px;accent-color:var(--olive-800)}
+.msg-err{background:#fbebe7;color:var(--danger);border-radius:12px;padding:10px 12px;font-weight:700;font-size:14px}
