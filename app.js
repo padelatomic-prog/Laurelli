@@ -117,25 +117,57 @@ function textOn(bg) {
   return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#1f2618' : '#fff';
 }
 
+Object.assign(I, {
+  rows: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.5h18M3 15h18M9 4v16"/></svg>',
+  cards: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>',
+  filter: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18l-7 8v6l-4 2v-8Z"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6" rx="1"/><rect x="12" y="8" width="3" height="10" rx="1"/><rect x="17" y="5" width="3" height="13" rx="1"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9Z"/></svg>',
+  calc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="2"/><path d="M8 6.5h8M8 11h.01M12 11h.01M16 11h.01M8 14.5h.01M12 14.5h.01M16 14.5h.01M8 18h.01M12 18h4"/></svg>'
+});
+
+const CATS = [['Tissus', '#6b7f48'], ['Mercerie', '#d1a23e'], ['Matériel', '#4a73b5'], ['Communication', '#a98bc4'], ['Comptable', '#7a5536'], ['Investissement', '#c26a45'], ['Frais de port', '#8fa3a8'], ['Autre', '#bfc3b8']];
+const catColor = k => (CATS.find(c => c[0] === k) || CATS[CATS.length - 1])[1];
+const SALES_COLOR = '#9fd45e';
+const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
+const MOIS_LONG = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const THIS_YEAR = today().slice(0, 4);
+
+function store(k, v) {
+  try {
+    if (v === undefined) return JSON.parse(localStorage.getItem('laurelli:' + k));
+    localStorage.setItem('laurelli:' + k, JSON.stringify(v));
+  } catch { return null; }
+}
+
 /* ============================ État ============================ */
 const S = {
   session: null,
   commandes: [], articles: [], depenses: [],
   loaded: false,
-  photos: new Map(),          // path -> {url, exp}
-  filter: { statut: 'actives', q: '' },
-  finPeriod: 'annee',
+  photos: new Map(),
+  filter: { statut: 'actives', q: '', year: '', trim: '', month: '', cliente: '', cercle: '' },
+  showFilters: false,
+  view: { cmd: store('view-cmd') || 'details', cat: store('view-cat') || 'details' },
+  fin: { year: THIS_YEAR, cat: '' },
+  dash: { year: THIS_YEAR, trim: '', termine: false, offert: false },
   catQ: ''
 };
 
 async function loadAll() {
   const [c, a, d] = await Promise.all([
     sb.from('commandes').select('*').order('created_at', { ascending: false }),
-    sb.from('articles').select('*').order('nom').order('taille', { nullsFirst: true }),
+    sb.from('articles').select('*').order('nom').order('version', { nullsFirst: true }).order('taille', { nullsFirst: true }),
     sb.from('depenses').select('*').order('date_achat', { ascending: false })
   ]);
   for (const r of [c, a, d]) if (r.error) throw r.error;
-  S.commandes = c.data; S.articles = a.data; S.depenses = d.data; S.loaded = true;
+  S.commandes = c.data; S.articles = sortArticles(a.data); S.depenses = d.data; S.loaded = true;
+}
+const SIZE_RANK = ['XS', 'S', 'M', 'L', 'XL', 'XXL', 'A5', 'A4', 'JDC'];
+function sortArticles(list) {
+  const r = t => { const i = SIZE_RANK.indexOf(String(t || '').toUpperCase()); return i < 0 ? (t ? 50 : -1) : i; };
+  return list.sort((a, b) => a.nom.localeCompare(b.nom, 'fr') || String(a.version || '').localeCompare(String(b.version || ''), 'fr') || r(a.taille) - r(b.taille) || (a.nb_tissus || 0) - (b.nb_tissus || 0));
 }
 
 async function signedUrls(paths) {
@@ -147,7 +179,6 @@ async function signedUrls(paths) {
   }
 }
 const photoUrl = p => p && S.photos.get(p)?.url;
-
 async function hydratePhotos(root = document) {
   const imgs = $$('img[data-photo]', root);
   if (!imgs.length) return;
@@ -166,16 +197,38 @@ async function compressImage(file, max = 1400) {
     return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
   } catch { return file; }
 }
-async function uploadPhoto(cmdId, file, oldPath) {
+// table : 'commandes' ou 'articles'
+async function uploadPhoto(table, id, file, oldPath) {
   const blob = await compressImage(file);
-  const path = `commandes/${cmdId}/${Date.now()}.jpg`;
+  const path = `${table}/${id}/${Date.now()}.jpg`;
   const { error } = await sb.storage.from('photos').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
   if (error) throw error;
-  const { error: e2 } = await sb.from('commandes').update({ photo_path: path }).eq('id', cmdId);
+  const { error: e2 } = await sb.from(table).update({ photo_path: path }).eq('id', id);
   if (e2) throw e2;
   if (oldPath) sb.storage.from('photos').remove([oldPath]);
-  const c = S.commandes.find(x => x.id === cmdId); if (c) c.photo_path = path;
+  const row = (table === 'commandes' ? S.commandes : S.articles).find(x => x.id === id); if (row) row.photo_path = path;
   return path;
+}
+
+/* ============================ Calculs ============================ */
+const dateRef = c => c.date_vente || (c.created_at || '').slice(0, 10);
+const montant = c => (Number(c.prix_vente) || 0) * (c.quantite || 1);
+const qte = c => c.quantite || 1;
+const artOf = c => c.article_id && S.articles.find(a => a.id === c.article_id);
+const coutUnit = c => c.prix_revient ?? artOf(c)?.prix_revient ?? null;
+function inPeriod(d, { year = '', trim = '', month = '' } = {}) {
+  if (!d) return !year && !trim && !month;
+  if (year && d.slice(0, 4) !== year) return false;
+  const m = Number(d.slice(5, 7));
+  if (month && m !== Number(month)) return false;
+  if (trim && Math.ceil(m / 3) !== Number(trim)) return false;
+  return true;
+}
+const years = () => uniq([THIS_YEAR, ...S.commandes.map(c => dateRef(c).slice(0, 4)), ...S.depenses.map(d => (d.date_achat || '').slice(0, 4))]).reverse();
+function sumBy(rows, key, val) {
+  const m = new Map();
+  rows.forEach(r => { const k = key(r) || '—'; m.set(k, (m.get(k) || 0) + val(r)); });
+  return [...m].sort((a, b) => b[1] - a[1]);
 }
 
 /* ============================ Composants ============================ */
@@ -185,29 +238,49 @@ function badge(statut) {
 }
 function thumb(c, size = '') {
   if (c.photo_path) return `<div class="thumb ${size}"><img data-photo="${esc(c.photo_path)}" alt=""></div>`;
-  const bg = fabricColor(c.tissu1 || c.article);
-  return `<div class="thumb fabric ${size}" style="background-color:${bg};color:${textOn(bg)}">${esc((c.article || '?').trim()[0].toUpperCase())}</div>`;
+  const name = c.tissu1 || c.article || c.nom;
+  const bg = c.nom ? '#e6ffc4' : fabricColor(name);
+  return `<div class="thumb fabric ${size}" style="background-color:${bg};color:${c.nom ? '#4a5a30' : textOn(bg)}">${esc(((c.article || c.nom || '?').trim()[0] || '?').toUpperCase())}</div>`;
 }
 function variantLabel(o) {
   return [o.version && `${o.version}`, o.taille && `T. ${o.taille}`, o.nb_tissus && `${o.nb_tissus} tissu${o.nb_tissus > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
 }
+const speTag = `<span class="tag-spe">${I.scissors}Sur mesure</span>`;
 function orderCard(c) {
   const s = st(c.statut);
   const d = daysUntil(c.delai);
+  const spe = c.type === 'specifique';
   const due = c.delai && ACTIFS.includes(c.statut) ? `<span class="due ${d <= 7 ? 'soon' : ''}">${d < 0 ? 'En retard' : d === 0 ? "Aujourd'hui" : 'Pour le ' + fdateShort(c.delai)}</span>` : '';
   const sub = [c.cliente && `<b>${esc(c.cliente)}</b>`, esc([c.tissu1, c.tissu2].filter(Boolean).join(' + ') || variantLabel(c))].filter(Boolean).join(' · ');
-  return `<a class="card order" href="#/commande/${c.id}">
+  const foot = ACTIFS.includes(c.statut)
+    ? `<span class="pg"><span class="progress"><i style="width:${Math.max(s.p, 4)}%"></i></span><small class="pct">${s.p}%</small></span>`
+    : `<span class="muted small">${c.date_vente ? fdate(c.date_vente) : ''}${c.prix_vente != null ? ' · <b>' + eur(montant(c)) + '</b>' : ''}</span>`;
+  return `<a class="card order ${spe ? 'spe' : ''}" href="#/commande/${c.id}">
     ${thumb(c)}
     <div class="main">
       <div class="title">${esc(c.article)}${c.taille ? ` <span class="muted">${esc(c.taille)}</span>` : ''}${c.quantite > 1 ? ` <span class="muted">×${c.quantite}</span>` : ''}</div>
       <div class="meta">${sub}</div>
-      ${ACTIFS.includes(c.statut) ? `<div class="progress-row"><div class="progress"><i style="width:${Math.max(s.p, 4)}%"></i></div><small>${s.p}%</small></div>` : `<div class="meta">${c.date_vente ? fdate(c.date_vente) : ''}${c.prix_vente != null ? ' · ' + eur(c.prix_vente * (c.quantite || 1)) : ''}</div>`}
+      <div class="foot">${badge(c.statut)}${spe ? speTag : ''}${due}${foot}</div>
     </div>
-    <div class="right">${badge(c.statut)}${due}</div>
   </a>`;
 }
+function orderTable(rows) {
+  const tq = rows.reduce((s, c) => s + qte(c), 0), tm = rows.reduce((s, c) => s + montant(c), 0);
+  return `<div class="table-wrap"><table class="dt">
+    <thead><tr><th>Cliente</th><th>Article</th><th>Taille</th><th class="r">Qté</th><th>Tissu 1</th><th>Tissu 2</th><th>Statut</th><th>Date</th><th class="r">Montant</th></tr></thead>
+    <tbody>${rows.map(c => `<tr data-href="#/commande/${c.id}" class="${c.type === 'specifique' ? 'spe' : ''}">
+      <td><b>${esc(c.cliente || '—')}</b>${c.note ? `<div class="muted small">${esc(c.note)}</div>` : ''}</td>
+      <td>${esc(c.article)}${c.version ? ` <span class="muted">${esc(c.version)}</span>` : ''}${c.type === 'specifique' ? ' <span class="dot-spe" title="Sur mesure"></span>' : ''}</td>
+      <td>${esc(c.taille || '')}</td><td class="r">${qte(c)}</td>
+      <td>${esc(c.tissu1 || '')}</td><td>${esc(c.tissu2 || '')}</td>
+      <td>${badge(c.statut)}</td>
+      <td class="nw">${c.date_vente ? fdateShort(c.date_vente) : c.delai ? '→ ' + fdateShort(c.delai) : ''}</td>
+      <td class="r nw">${c.prix_vente != null ? eur(montant(c)) : '—'}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td>Total</td><td>${rows.length} commande${rows.length > 1 ? 's' : ''}</td><td></td><td class="r">${tq}</td><td colspan="4"></td><td class="r nw">${eur(tm)}</td></tr></tfoot>
+  </table></div>`;
+}
 function nav(active) {
-  const items = [['accueil', '#/', 'home', 'Accueil'], ['commandes', '#/commandes', 'list', 'Commandes'], ['catalogue', '#/catalogue', 'book', 'Catalogue'], ['finances', '#/finances', 'euro', 'Finances']];
+  const items = [['accueil', '#/', 'home', 'Accueil'], ['commandes', '#/commandes', 'list', 'Commandes'], ['catalogue', '#/catalogue', 'book', 'Catalogue'], ['finances', '#/finances', 'euro', 'Finances'], ['dashboard', '#/dashboard', 'chart', 'Dashboard']];
   return `<nav class="nav">${items.map(([k, h, ic, l]) => `<a href="${h}" class="${k === active ? 'on' : ''}">${I[ic]}<span>${l}</span></a>`).join('')}</nav>`;
 }
 function pageHead(title, { back = false, right = '' } = {}) {
@@ -217,6 +290,62 @@ function pageHead(title, { back = false, right = '' } = {}) {
   </header>`;
 }
 const settingsBtn = `<button class="icon-btn" data-act="settings" aria-label="Paramètres">${I.gear}</button>`;
+const viewBtn = k => `<button class="icon-btn" data-act="view-toggle" data-k="${k}" aria-label="${S.view[k] === 'liste' ? 'Affichage détaillé' : 'Affichage en liste'}" title="${S.view[k] === 'liste' ? 'Affichage détaillé' : 'Affichage en liste'}">${S.view[k] === 'liste' ? I.cards : I.rows}</button>`;
+const chip = (act, k, v, label, on, n) => `<button class="chip" data-act="${act}" data-k="${k}" data-v="${esc(v)}" aria-pressed="${!!on}">${esc(label)}${n != null ? `<span class="n">${n}</span>` : ''}</button>`;
+const sel = (id, opts, val, all) => `<select id="${id}" class="mini-sel">${all ? `<option value="">${esc(all)}</option>` : ''}${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+
+/* ============================ Graphiques (SVG à la taille réelle) ============================ */
+const CHARTS = {};
+function drawCharts(root = document) {
+  $$('[data-chart]', root).forEach(el => {
+    const spec = CHARTS[el.dataset.chart]; if (!spec) return;
+    const W = Math.max(280, el.clientWidth), H = spec.h || 240;
+    el.innerHTML = spec.type === 'finance' ? chartFinance(spec, W, H) : chartActivity(spec, W, H);
+  });
+}
+function niceMax(v) { if (v <= 0) return 1; const p = 10 ** Math.floor(Math.log10(v)); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; }
+const fmtK = v => v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1).replace('.', ',') + ' k' : Math.round(v).toString();
+// Ventes (une barre) vs dépenses (barre empilée par catégorie), par mois
+function chartFinance({ months }, W, H) {
+  const pl = 38, pr = 8, pt = 14, pb = 26, n = months.length || 1;
+  const max = niceMax(Math.max(1, ...months.map(m => Math.max(m.ventes, m.depTotal))));
+  const y = v => pt + (H - pt - pb) * (1 - v / max);
+  const gw = (W - pl - pr) / n, bw = Math.max(5, Math.min(22, gw * 0.34));
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Ventes et dépenses par mois" font-family="Nunito,sans-serif" font-size="11">`;
+  for (let i = 0; i <= 4; i++) { const v = max * i / 4, yy = y(v); s += `<line x1="${pl}" x2="${W - pr}" y1="${yy}" y2="${yy}" stroke="#e6e9df"/><text x="${pl - 6}" y="${yy + 4}" text-anchor="end" fill="#848b7c">${fmtK(v)}</text>`; }
+  months.forEach((m, i) => {
+    const cx = pl + gw * i + gw / 2;
+    if (m.ventes > 0) { const yy = y(m.ventes); s += `<rect x="${cx - bw - 1.5}" y="${yy}" width="${bw}" height="${H - pb - yy}" rx="3" fill="${SALES_COLOR}"><title>Ventes ${m.label} : ${eur(m.ventes)}</title></rect>`; }
+    let acc = 0;
+    m.dep.forEach(([cat, v]) => { if (v <= 0) return; const y1 = y(acc + v), y0 = y(acc); s += `<rect x="${cx + 1.5}" y="${y1}" width="${bw}" height="${Math.max(1, y0 - y1)}" fill="${catColor(cat)}"><title>${esc(cat)} ${m.label} : ${eur(v)}</title></rect>`; acc += v; });
+    if (gw > 26 || i % 2 === 0) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle" fill="#4b5443" font-weight="700">${esc(m.label)}</text>`;
+  });
+  return s + '</svg>';
+}
+// Nombre d'articles (barres) + montant (ligne), par mois
+function chartActivity({ months }, W, H) {
+  const pl = 30, pr = 40, pt = 22, pb = 26, n = months.length || 1;
+  const maxQ = Math.max(4, Math.ceil(Math.max(...months.map(m => m.q), 1) / 4) * 4), maxE = niceMax(Math.max(1, ...months.map(m => m.e)));
+  const yq = v => pt + (H - pt - pb) * (1 - v / maxQ), ye = v => pt + (H - pt - pb) * (1 - v / maxE);
+  const gw = (W - pl - pr) / n, bw = Math.max(8, Math.min(34, gw * 0.55));
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Articles vendus et montant par mois" font-family="Nunito,sans-serif" font-size="11">`;
+  for (let i = 0; i <= 4; i++) { const yy = yq(maxQ * i / 4); s += `<line x1="${pl}" x2="${W - pr}" y1="${yy}" y2="${yy}" stroke="#e6e9df"/><text x="${pl - 6}" y="${yy + 4}" text-anchor="end" fill="#848b7c">${fmtK(maxQ * i / 4)}</text><text x="${W - pr + 6}" y="${yy + 4}" fill="#6b7f48">${fmtK(maxE * i / 4)} €</text>`; }
+  const pts = [];
+  months.forEach((m, i) => {
+    const cx = pl + gw * i + gw / 2;
+    if (m.q > 0) { const yy = yq(m.q); s += `<rect x="${cx - bw / 2}" y="${yy}" width="${bw}" height="${H - pb - yy}" rx="4" fill="#d1ff97" stroke="#9fd45e"><title>${m.label} : ${m.q} articles</title></rect>`; if (bw > 14) s += `<text x="${cx}" y="${H - pb - 5}" text-anchor="middle" fill="#3e4c27" font-weight="800">${m.q}</text>`; }
+    pts.push([cx, ye(m.e), m]);
+    if (gw > 26 || i % 2 === 0) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle" fill="#4b5443" font-weight="700">${esc(m.label)}</text>`;
+  });
+  if (pts.length > 1) s += `<polyline points="${pts.map(p => p[0] + ',' + p[1]).join(' ')}" fill="none" stroke="#4a5a30" stroke-width="2.5" stroke-linejoin="round"/>`;
+  pts.forEach(([x, yy, m]) => { s += `<circle cx="${x}" cy="${yy}" r="3.5" fill="#4a5a30"><title>${m.label} : ${eur(m.e)}</title></circle>`; if (m.e > 0 && gw > 34) s += `<text x="${x}" y="${yy - 8}" text-anchor="middle" fill="#3e4c27" font-weight="800">${Math.round(m.e)}</text>`; });
+  return s + '</svg>';
+}
+const legend = items => `<div class="legend">${items.map(([l, c]) => `<span><i style="background:${c}"></i>${esc(l)}</span>`).join('')}</div>`;
+function barsList(rows, { fmt = v => v, color = 'var(--sage)', extra } = {}) {
+  const max = rows[0]?.[1] || 1;
+  return `<div class="bars">${rows.map(([k, v], i) => `<div class="bar-row"><span title="${esc(k)}">${esc(k)}</span><div class="b"><i style="width:${v / max * 100}%;background:${color}"></i></div><span class="nw">${fmt(v)}${extra ? ` <small class="muted">${extra(k, i)}</small>` : ''}</span></div>`).join('')}</div>`;
+}
 
 /* ============================ Vues ============================ */
 function viewHome() {
@@ -259,37 +388,80 @@ function viewCommandes() {
   const { statut, q } = S.filter;
   const counts = { actives: S.commandes.filter(c => ACTIFS.includes(c.statut)).length, toutes: S.commandes.length };
   STATUTS.forEach(s => counts[s.k] = S.commandes.filter(c => c.statut === s.k).length);
-  return `${pageHead('Commandes', { right: settingsBtn })}
+  return `${pageHead('Commandes', { right: viewBtn('cmd') + settingsBtn })}
   <div class="toolbar">
-    <label class="search">${I.search}<input id="q" type="search" placeholder="Cliente, article, tissu…" value="${esc(q)}" autocomplete="off"></label>
-    <div class="chips">
-      ${[['actives', 'En cours'], ['toutes', 'Toutes'], ...STATUTS.map(s => [s.k, s.short])].map(([k, l]) =>
-        `<button class="chip" data-act="filter" data-v="${esc(k)}" aria-pressed="${statut === k}">${esc(l)}<span class="n">${counts[k]}</span></button>`).join('')}
+    <div class="search-row">
+      <label class="search">${I.search}<input id="q" type="search" placeholder="Cliente, article, tissu…" value="${esc(q)}" autocomplete="off"></label>
+      <button class="filter-btn" data-act="toggle-filters" aria-expanded="${S.showFilters}">${I.filter}<span>Filtres</span><b id="fcount"></b></button>
     </div>
+    <div class="chips">
+      ${[['actives', 'En cours'], ['toutes', 'Toutes'], ...STATUTS.map(s => [s.k, s.short])].map(([k, l]) => chip('filter', 'statut', k, l, statut === k, counts[k])).join('')}
+    </div>
+    <div id="filters-panel"></div>
   </div>
   <div id="cmd-list"></div>
   <button class="fab" data-act="new-order" aria-label="Nouvelle commande">${I.plus}</button>
   ${nav('commandes')}`;
 }
-function renderCmdList() {
-  const { statut, q } = S.filter;
-  let rows = S.commandes.filter(c => statut === 'toutes' ? true : statut === 'actives' ? ACTIFS.includes(c.statut) : c.statut === statut);
-  if (q) {
-    const terms = norm(q).split(/\s+/).filter(Boolean);
+function renderFilters() {
+  const el = $('#filters-panel'); if (!el) return;
+  const f = S.filter;
+  const n = ['year', 'trim', 'month', 'cliente', 'cercle'].filter(k => f[k]).length;
+  const fc = $('#fcount'); if (fc) fc.textContent = n ? n : '';
+  if (!S.showFilters) {
+    el.innerHTML = n ? `<div class="active-filters">${[
+      f.year && ['year', f.year], f.trim && ['trim', 'T' + f.trim], f.month && ['month', MOIS_LONG[f.month - 1]], f.cliente && ['cliente', f.cliente], f.cercle && ['cercle', f.cercle]
+    ].filter(Boolean).map(([k, l]) => `<button class="chip on-x" data-act="fclear" data-k="${k}">${esc(l)} ${I.close}</button>`).join('')}<button class="link-btn small" data-act="fclear" data-k="all">Tout effacer</button></div>` : '';
+    return;
+  }
+  const clients = uniq(S.commandes.map(c => c.cliente)), cercles = uniq(S.commandes.map(c => c.cercle));
+  el.innerHTML = `<div class="card filters">
+    <div class="frow"><span class="flabel">Période</span>
+      ${sel('f-year', years().map(y => [y, y]), f.year, 'Toutes les années')}
+      ${sel('f-month', MOIS_LONG.map((m, i) => [i + 1, m]), f.month, 'Tous les mois')}
+    </div>
+    <div class="chips tight">${chip('fset', 'trim', '', 'Toute l\'année', !f.trim)}${[1, 2, 3, 4].map(t => chip('fset', 'trim', String(t), 'Trim. ' + t, f.trim === String(t))).join('')}</div>
+    <div class="frow"><span class="flabel">Cliente</span>${sel('f-cliente', clients.map(c => [c, c]), f.cliente, 'Toutes les clientes')}</div>
+    <div class="frow wrap"><span class="flabel">Cercle</span><div class="chips tight">${chip('fset', 'cercle', '', 'Tous', !f.cercle)}${cercles.map(c => chip('fset', 'cercle', c, c, f.cercle === c)).join('')}</div></div>
+    <div class="hint">La période s'applique à la date de vente, ou à la date de création pour les commandes pas encore vendues.</div>
+    <div class="btn-row" style="margin-top:4px"><button class="btn ghost" data-act="fclear" data-k="all">Effacer les filtres</button><button class="btn primary" data-act="toggle-filters">Voir les commandes</button></div>
+  </div>`;
+}
+function filteredOrders() {
+  const f = S.filter;
+  let rows = S.commandes.filter(c => f.statut === 'toutes' ? true : f.statut === 'actives' ? ACTIFS.includes(c.statut) : c.statut === f.statut);
+  if (f.year || f.trim || f.month) rows = rows.filter(c => inPeriod(dateRef(c), f));
+  if (f.cliente) rows = rows.filter(c => c.cliente === f.cliente);
+  if (f.cercle) rows = rows.filter(c => c.cercle === f.cercle);
+  if (f.q) {
+    const terms = norm(f.q).split(/\s+/).filter(Boolean);
     rows = rows.filter(c => { const h = norm([c.article, c.cliente, c.tissu1, c.tissu2, c.taille, c.version, c.note, c.cercle, c.id].join(' ')); return terms.every(t => h.includes(t)); });
   }
+  return rows;
+}
+function renderCmdList() {
+  renderFilters();
   const el = $('#cmd-list'); if (!el) return;
+  const rows = filteredOrders();
   if (!rows.length) { el.innerHTML = `<div class="empty">${I.search}Aucune commande trouvée.</div>`; return; }
-  // regroupement par mois (date de vente ou création)
+  const tq = rows.reduce((s, c) => s + qte(c), 0), tm = rows.reduce((s, c) => s + montant(c), 0);
+  const summary = `<div class="summary"><span><b>${rows.length}</b> commande${rows.length > 1 ? 's' : ''}</span><span><b>${tq}</b> pièce${tq > 1 ? 's' : ''}</span><span><b>${eur(tm)}</b></span></div>`;
+  if (S.view.cmd === 'liste') {
+    const sorted = [...rows].sort((a, b) => dateRef(b).localeCompare(dateRef(a)));
+    el.innerHTML = summary + orderTable(sorted) + '<div class="spacer"></div>';
+    return;
+  }
   const groups = new Map();
   for (const c of rows) {
-    const key = ACTIFS.includes(c.statut) ? '' : (c.date_vente || c.created_at).slice(0, 7);
+    const key = ACTIFS.includes(c.statut) ? '' : dateRef(c).slice(0, 7);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(c);
   }
-  el.innerHTML = [...groups].sort((a, b) => a[0] === '' ? -1 : b[0] === '' ? 1 : b[0].localeCompare(a[0])).map(([k, list]) =>
-    `${k ? `<div class="group-h">${new Date(k + '-15').toLocaleDateString('fr-BE', { month: 'long', year: 'numeric' })} · ${list.length}</div>` : '<div class="spacer" style="height:4px"></div>'}
-     <div class="list grid2">${list.map(orderCard).join('')}</div>`).join('') + '<div class="spacer"></div>';
+  el.innerHTML = summary + [...groups].sort((a, b) => a[0] === '' ? -1 : b[0] === '' ? 1 : b[0].localeCompare(a[0])).map(([k, list]) => {
+    const gq = list.reduce((s, c) => s + qte(c), 0), gm = list.reduce((s, c) => s + montant(c), 0);
+    return `<div class="group-h"><span>${k ? `${MOIS_LONG[Number(k.slice(5, 7)) - 1]} ${k.slice(0, 4)}` : 'En cours'}</span><span>${gq} pièce${gq > 1 ? 's' : ''} · ${eur(gm)}</span></div>
+     <div class="list grid2">${list.map(orderCard).join('')}</div>`;
+  }).join('') + '<div class="spacer"></div>';
   hydratePhotos(el);
 }
 
@@ -303,22 +475,23 @@ function cutRows(a) {
 function viewCommande(id) {
   const c = S.commandes.find(x => x.id === Number(id));
   if (!c) return `${pageHead('Commande', { back: true })}<div class="empty">Commande introuvable.</div>${nav('commandes')}`;
-  const a = c.article_id && S.articles.find(x => x.id === c.article_id);
+  const a = artOf(c);
   const s = st(c.statut);
   const idx = ACTIFS.indexOf(c.statut);
-  const total = c.prix_vente != null ? c.prix_vente * (c.quantite || 1) : null;
-  const cost = (c.prix_revient ?? a?.prix_revient);
+  const total = c.prix_vente != null ? montant(c) : null;
+  const cost = coutUnit(c);
+  const spe = c.type === 'specifique';
   return `
   <div class="detail-photo">
     ${c.photo_path ? `<img data-photo="${esc(c.photo_path)}" alt="Photo du tissu">` : `<div class="ph" style="background:${fabricColor(c.tissu1 || c.article)};color:${textOn(fabricColor(c.tissu1 || c.article))}"><div>${I.camera}<div>Ajoute une photo du tissu</div></div></div>`}
     <div class="top"><button class="icon-btn" data-act="back" aria-label="Retour">${I.back}</button><a class="icon-btn" href="#/modifier/${c.id}" aria-label="Modifier">${I.edit}</a></div>
-    <label class="photo-btn">${I.camera}<span>${c.photo_path ? 'Changer' : 'Photo'}</span><input type="file" accept="image/*" hidden data-act="photo" data-id="${c.id}"></label>
+    <label class="photo-btn">${I.camera}<span>${c.photo_path ? 'Changer' : 'Photo'}</span><input type="file" accept="image/*" hidden data-act="photo" data-table="commandes" data-id="${c.id}"></label>
   </div>
   <div class="detail-body">
-    <div class="card detail-card">
+    <div class="card detail-card ${spe ? 'spe' : ''}">
       <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
-        <div><h1>${esc(c.article)}</h1><div class="sub">Commande #${c.id} · ${c.type === 'specifique' ? 'Sur mesure' : 'Standard'}${variantLabel(c) ? ' · ' + esc(variantLabel(c)) : ''}</div></div>
-        ${badge(c.statut)}
+        <div><h1>${esc(c.article)}</h1><div class="sub">Commande #${c.id}${variantLabel(c) ? ' · ' + esc(variantLabel(c)) : ''}</div></div>
+        <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">${badge(c.statut)}${spe ? speTag : ''}</div>
       </div>
       <div class="stepper">
         ${ACTIFS.map((k, i) => { const m = st(k); return `<button class="step ${c.statut === k ? 'cur' : (idx > i || !ACTIFS.includes(c.statut)) ? 'done' : ''}" data-act="set-status" data-v="${esc(k)}">${I[m.icon]}${esc(m.short)}</button>`; }).join('')}
@@ -330,15 +503,17 @@ function viewCommande(id) {
       ${ACTIFS.includes(c.statut) ? `<div class="progress-row" style="margin-top:6px"><div class="progress"><i style="width:${Math.max(s.p, 4)}%"></i></div><small>${s.p}%</small></div>` : ''}
     </div>
 
+    ${spe && !a ? `<div class="card block spe-cta"><h3>${I.book} Nouvelle création ?</h3><p style="margin:0 0 12px">Cette pièce n'est pas dans ton catalogue. Ajoute-la avec ses mesures et ses fournitures : le prix de revient se calcule tout seul.</p><a class="btn primary" href="#/article-edit/new?from=${c.id}">${I.plus} Ajouter au catalogue</a></div>` : ''}
+
     <div class="card block">
       <h3>${I.user} Cliente & détails</h3>
       <dl class="kv">
         <dt>Cliente</dt><dd>${esc(c.cliente || '—')}${c.cercle ? ` <span class="tag">${esc(c.cercle)}</span>` : ''}</dd>
         <dt>Tissu 1</dt><dd>${esc(c.tissu1 || '—')}</dd>
         ${c.tissu2 ? `<dt>Tissu 2</dt><dd>${esc(c.tissu2)}</dd>` : ''}
-        <dt>Quantité</dt><dd>${c.quantite}</dd>
+        <dt>Quantité</dt><dd>${qte(c)}</dd>
         <dt>Prix</dt><dd>${eur(c.prix_vente)}${c.quantite > 1 && total != null ? ` <span class="muted">· total ${eur(total)}</span>` : ''}</dd>
-        ${cost != null ? `<dt>Coût matière</dt><dd>${eur(cost * (c.quantite || 1))}${total != null ? ` <span class="muted">· marge ${eur(total - cost * (c.quantite || 1))}</span>` : ''}</dd>` : ''}
+        ${cost != null ? `<dt>Coût matière</dt><dd>${eur(cost * qte(c))}${total != null ? ` <span class="muted">· marge ${eur(total - cost * qte(c))}</span>` : ''}</dd>` : ''}
         ${c.delai ? `<dt>Délai</dt><dd>${fdate(c.delai)}</dd>` : ''}
         ${c.date_vente ? `<dt>${c.statut === 'Offert' ? 'Offert le' : 'Vendu le'}</dt><dd>${fdate(c.date_vente)}</dd>` : ''}
         <dt>Créée le</dt><dd>${fdate(c.created_at.slice(0, 10))}</dd>
@@ -346,7 +521,7 @@ function viewCommande(id) {
       ${c.note ? `<div class="note" style="margin-top:12px">${esc(c.note)}</div>` : ''}
     </div>
 
-    ${a ? `<div class="card block"><h3>${I.ruler} Fiche de coupe · ${esc(a.nom)}${variantLabel(a) ? ' ' + esc(variantLabel(a)) : ''}</h3>${cutRows(a)}</div>` : ''}
+    ${a ? `<div class="card block"><h3>${I.ruler} Fiche de coupe · <a href="#/article/${a.id}" class="ulink">${esc(a.nom)}${variantLabel(a) ? ' ' + esc(variantLabel(a)) : ''}</a></h3>${cutRows(a)}</div>` : ''}
 
     <div class="btn-row">
       <a class="btn soft" href="#/modifier/${c.id}">${I.edit} Modifier</a>
@@ -479,7 +654,7 @@ async function saveOrder(btn) {
       const { data: row, error } = await sb.from('commandes').insert(data).select().single(); if (error) throw error;
       id = row.id; S.commandes.unshift(row);
     }
-    if (FORM.photo) { toast('Envoi de la photo…'); await uploadPhoto(id, FORM.photo, FORM.editing?.photo_path); }
+    if (FORM.photo) { toast('Envoi de la photo…'); await uploadPhoto('commandes', id, FORM.photo, FORM.editing?.photo_path); }
     toast(FORM.editing ? 'Commande enregistrée' : `Commande #${id} créée`);
     location.replace(`#/commande/${id}`);
   } catch (e) { console.error(e); toast('Erreur : ' + (e.message || 'enregistrement impossible')); btn.disabled = false; }
@@ -487,50 +662,83 @@ async function saveOrder(btn) {
 
 /* -------- Catalogue -------- */
 function viewCatalogue() {
-  return `${pageHead('Catalogue', { right: settingsBtn })}
+  return `${pageHead('Catalogue', { right: viewBtn('cat') + settingsBtn })}
   <div class="toolbar"><label class="search">${I.search}<input id="cq" type="search" placeholder="Chercher un modèle…" value="${esc(S.catQ)}"></label></div>
-  <div id="cat-list" class="list grid2"></div>
+  <div id="cat-list"></div>
   <div class="spacer"></div>
   <a class="fab" href="#/article-edit/new" aria-label="Nouveau modèle">${I.plus}</a>
   ${nav('catalogue')}`;
 }
+const soldOf = name => S.commandes.filter(c => c.article === name && ['Vendu', 'Offert'].includes(c.statut)).reduce((s, c) => s + qte(c), 0);
 function renderCatList() {
   const el = $('#cat-list'); if (!el) return;
   const q = norm(S.catQ);
+  const arts = S.articles.filter(a => !q || norm(a.nom + ' ' + (a.version || '') + ' ' + (a.taille || '')).includes(q));
+  if (!arts.length) { el.innerHTML = `<div class="empty">Aucun modèle.</div>`; return; }
+  if (S.view.cat === 'liste') {
+    el.innerHTML = `<div class="table-wrap pad"><table class="dt">
+      <thead><tr><th>Modèle</th><th>Variante</th><th class="r">Prix</th><th class="r">Coût</th><th class="r">Marge</th></tr></thead>
+      <tbody>${arts.map(a => `<tr data-href="#/article/${a.id}"><td><b>${esc(a.nom)}</b></td><td>${esc(variantLabel(a) || '—')}</td><td class="r nw">${eur(a.prix_vente)}</td><td class="r nw">${eur(a.prix_revient)}</td><td class="r nw"><b>${a.prix_vente != null && a.prix_revient != null ? eur(a.prix_vente - a.prix_revient) : '—'}</b></td></tr>`).join('')}</tbody>
+    </table></div>`;
+    return;
+  }
   const groups = new Map();
-  for (const a of S.articles) { if (q && !norm(a.nom).includes(q)) continue; if (!groups.has(a.nom)) groups.set(a.nom, []); groups.get(a.nom).push(a); }
-  const sold = name => S.commandes.filter(c => c.article === name && ['Vendu', 'Offert'].includes(c.statut)).reduce((s, c) => s + (c.quantite || 1), 0);
-  if (!groups.size) { el.innerHTML = `<div class="empty">Aucun modèle.</div>`; return; }
-  el.innerHTML = [...groups].sort((a, b) => a[0].localeCompare(b[0], 'fr')).map(([name, vars]) => {
+  for (const a of arts) { if (!groups.has(a.nom)) groups.set(a.nom, []); groups.get(a.nom).push(a); }
+  el.innerHTML = `<div class="list grid2">${[...groups].sort((a, b) => a[0].localeCompare(b[0], 'fr')).map(([name, vars]) => {
     const prices = vars.map(v => v.prix_vente).filter(v => v != null);
     const min = Math.min(...prices), max = Math.max(...prices);
-    const n = sold(name);
+    const n = soldOf(name);
+    const withPhoto = vars.find(v => v.photo_path) || vars[0];
     return `<div class="card model-card">
-      <div class="top"><span class="name">${esc(name)}</span><span class="price">${prices.length ? (min === max ? eur(min) : `${eur(min)} – ${eur(max)}`) : '—'}</span></div>
-      <div class="muted" style="font-size:13px">${vars.length} variante${vars.length > 1 ? 's' : ''}${n ? ` · ${n} vendu${n > 1 ? 's' : ''}` : ''}</div>
-      <div class="vars">${vars.map(v => `<a class="tag ${v.tissu1 ? 'green' : ''}" href="#/article/${v.id}">${esc(variantLabel(v) || 'Voir la fiche')}</a>`).join('')}</div>
+      <a class="mc-head" href="#/article/${vars[0].id}">
+        ${thumb(withPhoto)}
+        <div class="main"><div class="name">${esc(name)}</div>
+          <div class="muted small">${vars.length} variante${vars.length > 1 ? 's' : ''}${n ? ` · ${n} vendu${n > 1 ? 's' : ''}` : ''}</div></div>
+        <span class="price">${prices.length ? (min === max ? eur(min) : `${eur(min)}<small> – ${eur(max)}</small>`) : '—'}</span>
+      </a>
+      ${vars.length > 1 ? `<div class="vars">${vars.map(v => `<a class="tag ${v.tissu1 ? 'green' : ''}" href="#/article/${v.id}">${esc(variantLabel(v) || 'Modèle de base')}</a>`).join('')}</div>` : ''}
     </div>`;
-  }).join('');
+  }).join('')}</div>`;
+  hydratePhotos(el);
+}
+const lineCost = l => l.t === 'tissu'
+  ? (Number(l.n) || 1) * ((Number(l.l) || 0) * (Number(l.h) || 0) / 10000) * (Number(l.prix) || 0) / ((Number(l.laize) || 140) / 100)
+  : (Number(l.q) || 0) * (Number(l.pu) || 0);
+function costTable(lines) {
+  if (!lines?.length) return '';
+  const tot = lines.reduce((s, l) => s + lineCost(l), 0);
+  return `<table class="cut-table">${lines.map(l => `<tr><th>${esc(l.label || (l.t === 'tissu' ? 'Tissu' : 'Fourniture'))}</th><td>${l.t === 'tissu'
+    ? `${l.n > 1 ? l.n + ' × ' : ''}${esc(l.l)}×${esc(l.h)} cm · ${eur(l.prix)}/m (laize ${esc(l.laize || 140)})`
+    : `${esc(l.q)} × ${eur(l.pu)}`}<b style="float:right">${eur(lineCost(l))}</b></td></tr>`).join('')}
+    <tr><th>Total</th><td><b style="float:right">${eur(tot)}</b></td></tr></table>`;
 }
 function viewArticle(id) {
   const a = S.articles.find(x => x.id === Number(id));
   if (!a) return `${pageHead('Modèle', { back: true })}<div class="empty">Modèle introuvable.</div>${nav('catalogue')}`;
+  const sisters = S.articles.filter(x => x.nom === a.nom);
   const marge = a.prix_vente != null && a.prix_revient != null ? a.prix_vente - a.prix_revient : null;
   const cmds = S.commandes.filter(c => c.article_id === a.id);
-  return `${pageHead(a.nom, { back: true, right: `<a class="icon-btn" href="#/article-edit/${a.id}" aria-label="Modifier">${I.edit}</a>` })}
-  <div class="form">
+  return `
+  <div class="detail-photo short">
+    ${a.photo_path ? `<img data-photo="${esc(a.photo_path)}" alt="Photo du modèle">` : `<div class="ph" style="background:var(--anis-2)"><div>${I.camera}<div>Ajoute une photo du modèle</div></div></div>`}
+    <div class="top"><button class="icon-btn" data-act="back" aria-label="Retour">${I.back}</button><a class="icon-btn" href="#/article-edit/${a.id}" aria-label="Modifier">${I.edit}</a></div>
+    <label class="photo-btn">${I.camera}<span>${a.photo_path ? 'Changer' : 'Photo'}</span><input type="file" accept="image/*" hidden data-act="photo" data-table="articles" data-id="${a.id}"></label>
+  </div>
+  <div class="detail-body">
     <div class="card detail-card">
-      <div class="sub" style="margin:0 0 10px">${esc(variantLabel(a) || 'Modèle unique')}</div>
-      <div class="kpis" style="padding:0;grid-template-columns:repeat(3,1fr)">
-        <div><div class="kpi-l muted" style="font-size:12px;font-weight:800">PRIX</div><div style="font-size:22px;font-weight:800">${eur(a.prix_vente)}</div></div>
-        <div><div class="muted" style="font-size:12px;font-weight:800">COÛT</div><div style="font-size:22px;font-weight:800">${eur(a.prix_revient)}</div></div>
-        <div><div class="muted" style="font-size:12px;font-weight:800">MARGE</div><div style="font-size:22px;font-weight:800;color:var(--olive-600)">${eur(marge)}</div></div>
+      <h1>${esc(a.nom)}</h1>
+      ${sisters.length > 1 ? `<div class="variant-pick">${sisters.map(v => `<a class="vchip ${v.id === a.id ? 'on' : ''}" href="#/article/${v.id}" ${v.id === a.id ? 'aria-current="true"' : ''}>${esc(variantLabel(v) || 'Modèle de base')}</a>`).join('')}</div>` : `<div class="sub">${esc(variantLabel(a) || 'Modèle unique')}</div>`}
+      <div class="trio">
+        <div><span>Prix</span><b>${eur(a.prix_vente)}</b></div>
+        <div><span>Coût</span><b>${eur(a.prix_revient)}</b></div>
+        <div><span>Marge</span><b class="ok">${eur(marge)}</b></div>
       </div>
     </div>
-    <div class="card block" style="margin:0"><h3>${I.ruler} Fiche de coupe</h3>${cutRows(a)}</div>
-    <a class="btn primary" href="#/nouvelle/standard?article=${a.id}">${I.plus} Nouvelle commande de ce modèle</a>
-    ${cmds.length ? `<div class="group-h" style="margin:8px 4px 0">Commandes de ce modèle · ${cmds.length}</div><div class="list" style="padding:0">${cmds.map(orderCard).join('')}</div>` : ''}
-    <button class="btn danger" data-act="del-article" data-id="${a.id}">${I.trash} Supprimer ce modèle</button>
+    <div class="card block"><h3>${I.ruler} Fiche de coupe</h3>${cutRows(a)}</div>
+    ${a.cout_lignes?.length ? `<div class="card block"><h3>${I.calc} Calcul du prix de revient</h3>${costTable(a.cout_lignes)}</div>` : ''}
+    <div class="btn-row"><a class="btn primary" href="#/nouvelle/standard?article=${a.id}">${I.plus} Nouvelle commande de ce modèle</a></div>
+    ${cmds.length ? `<div class="group-h" style="margin:18px 4px 8px"><span>Commandes de ce modèle</span><span>${cmds.length}</span></div><div class="list" style="padding:0">${cmds.map(orderCard).join('')}</div>` : ''}
+    <div class="btn-row"><a class="btn ghost" href="#/article-edit/new?copy=${a.id}">${I.copy} Nouvelle variante</a><button class="btn danger" data-act="del-article" data-id="${a.id}">${I.trash} Supprimer</button></div>
   </div>
   ${nav('catalogue')}`;
 }
@@ -540,87 +748,148 @@ const ART_FIELDS = [
   ['tissu1', 'Tissu 1 (coupe)', 'area'], ['tissu2', 'Tissu 2 (coupe)', 'area'], ['doublure', 'Doublure', 'area'], ['thermocollant', 'Thermocollant', 'area'],
   ['accessoires', 'Accessoires', 'area'], ['particularites', 'Particularités', 'area'], ['logo', 'Logo', 'text']
 ];
-function viewArticleEdit(id) {
-  const a = id === 'new' ? {} : S.articles.find(x => x.id === Number(id)) || {};
+const AF = { lines: [], auto: true, from: null };
+function viewArticleEdit(id, params = {}) {
+  let a = id === 'new' ? {} : S.articles.find(x => x.id === Number(id)) || {};
+  AF.from = null;
+  if (id === 'new' && params.copy) { const src = S.articles.find(x => x.id === Number(params.copy)); if (src) { a = { ...src }; delete a.id; delete a.photo_path; } }
+  if (id === 'new' && params.from) {
+    const c = S.commandes.find(x => x.id === Number(params.from));
+    if (c) { AF.from = c.id; a = { nom: c.article, version: c.version, taille: c.taille, nb_tissus: c.nb_tissus, prix_vente: c.prix_vente, particularites: c.note }; }
+  }
+  AF.lines = structuredClone(a.cout_lignes || []);
+  AF.auto = !a.prix_revient || AF.lines.length > 0;
   const f = ([k, l, t]) => `<div class="field"><label for="a-${k}">${l}</label>${t === 'area'
     ? `<textarea id="a-${k}" name="${k}" style="min-height:60px">${esc(a[k])}</textarea>`
     : `<input id="a-${k}" name="${k}" ${t !== 'text' ? 'inputmode="decimal"' : ''} value="${esc(a[k])}">`}</div>`;
   const [nom, ver, tai, nb, pv, pr, dim, ...cut] = ART_FIELDS;
   return `${pageHead(a.id ? 'Modifier le modèle' : 'Nouveau modèle', { back: true })}
   <form class="form" id="art-form" data-id="${a.id || ''}" autocomplete="off">
+    ${AF.from ? `<div class="msg-info">${I.scissors} Création issue de la commande #${AF.from}. Elle sera reliée à ce nouveau modèle.</div>` : ''}
     <div class="card fieldset">${f(nom)}<div class="row3">${f(ver)}${f(tai)}${f(nb)}</div><div class="row2">${f(pv)}${f(pr)}</div>${f(dim)}</div>
+    <div class="card fieldset">
+      <h3>Calcul du prix de revient</h3>
+      <div class="hint">Ajoute chaque pièce de tissu (dimensions de coupe + prix au mètre) et chaque fourniture. Le total remplit le prix de revient.</div>
+      <div id="cost-lines"></div>
+      <div class="btn-row" style="margin-top:0"><button type="button" class="btn soft" data-act="cost-add" data-t="tissu">${I.plus} Tissu</button><button type="button" class="btn soft" data-act="cost-add" data-t="fourniture">${I.plus} Fourniture</button></div>
+      <div class="cost-total"><span>Prix de revient calculé</span><b id="cost-total">${eur(0)}</b></div>
+    </div>
     <div class="card fieldset"><h3>Fiche de coupe</h3><div class="hint">Astuce : sépare plusieurs pièces avec « // », elles s'afficheront sur des lignes séparées.</div>${cut.map(f).join('')}</div>
   </form>
   <div class="sticky-save"><button class="btn primary" style="width:100%" data-act="save-article">Enregistrer</button></div>
   ${nav('catalogue')}`;
 }
+function renderCostLines() {
+  const el = $('#cost-lines'); if (!el) return;
+  el.innerHTML = AF.lines.map((l, i) => l.t === 'tissu' ? `
+    <div class="cost-line" data-i="${i}">
+      <div class="cl-head"><input class="cl-label" data-k="label" value="${esc(l.label)}" placeholder="Ex. Extérieur, doublure…"><b class="cl-cost">${eur(lineCost(l))}</b><button type="button" class="icon-mini" data-act="cost-del" data-i="${i}" aria-label="Retirer">${I.close}</button></div>
+      <div class="cl-grid">
+        <label>Nb<input data-k="n" inputmode="numeric" value="${esc(l.n ?? 1)}"></label>
+        <label>Long. cm<input data-k="l" inputmode="decimal" value="${esc(l.l ?? '')}"></label>
+        <label>Larg. cm<input data-k="h" inputmode="decimal" value="${esc(l.h ?? '')}"></label>
+        <label>€ / mètre<input data-k="prix" inputmode="decimal" value="${esc(l.prix ?? '')}"></label>
+        <label>Laize cm<input data-k="laize" inputmode="decimal" value="${esc(l.laize ?? 140)}"></label>
+      </div>
+    </div>` : `
+    <div class="cost-line four" data-i="${i}">
+      <div class="cl-head"><input class="cl-label" data-k="label" value="${esc(l.label)}" placeholder="Ex. Zip 30 cm, sangle…"><b class="cl-cost">${eur(lineCost(l))}</b><button type="button" class="icon-mini" data-act="cost-del" data-i="${i}" aria-label="Retirer">${I.close}</button></div>
+      <div class="cl-grid two">
+        <label>Quantité<input data-k="q" inputmode="decimal" value="${esc(l.q ?? 1)}"></label>
+        <label>Prix unitaire €<input data-k="pu" inputmode="decimal" value="${esc(l.pu ?? '')}"></label>
+      </div>
+    </div>`).join('');
+  updateCostTotal();
+}
+function updateCostTotal() {
+  const tot = AF.lines.reduce((s, l) => s + lineCost(l), 0);
+  const t = $('#cost-total'); if (t) t.textContent = eur(tot);
+  if (AF.auto && AF.lines.length) { const pr = $('#a-prix_revient'); if (pr) pr.value = (Math.round(tot * 100) / 100).toString(); }
+}
 async function saveArticle(btn) {
   const fm = $('#art-form'); const id = fm.dataset.id ? Number(fm.dataset.id) : null;
   const d = {};
   for (const [k, , t] of ART_FIELDS) { const v = fm.elements[k].value.trim(); d[k] = v === '' ? null : t === 'num' ? parseInt(v, 10) : t === 'dec' ? num(v) : v; }
+  d.cout_lignes = AF.lines.filter(l => lineCost(l) > 0 || l.label).map(l => {
+    const o = { t: l.t, label: l.label || '' };
+    (l.t === 'tissu' ? ['n', 'l', 'h', 'prix', 'laize'] : ['q', 'pu']).forEach(k => o[k] = num(l[k]));
+    return o;
+  });
+  if (!d.cout_lignes.length) d.cout_lignes = null;
   if (!d.nom) { toast('Donne un nom au modèle'); return; }
   btn.disabled = true;
-  const q = id ? sb.from('articles').update(d).eq('id', id).select().single() : sb.from('articles').insert(d).select().single();
-  const { data, error } = await q;
+  const { data, error } = id ? await sb.from('articles').update(d).eq('id', id).select().single() : await sb.from('articles').insert(d).select().single();
   if (error) { toast('Erreur : ' + error.message); btn.disabled = false; return; }
   if (id) Object.assign(S.articles.find(x => x.id === id), data); else S.articles.push(data);
-  S.articles.sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+  sortArticles(S.articles);
+  if (!id && AF.from) {
+    const { error: e2 } = await sb.from('commandes').update({ article_id: data.id }).eq('id', AF.from);
+    if (!e2) { const c = S.commandes.find(x => x.id === AF.from); if (c) c.article_id = data.id; }
+  }
   toast('Modèle enregistré'); location.replace(`#/article/${data.id}`);
 }
 
 /* -------- Finances -------- */
-function inPeriod(d) {
-  if (!d) return false;
-  const p = S.finPeriod, t = today();
-  if (p === 'tout') return true;
-  if (p === 'annee') return d.slice(0, 4) === t.slice(0, 4);
-  if (p === 'mois') return d.slice(0, 7) === t.slice(0, 7);
-  return true;
+function finMonths(year) {
+  const keys = [];
+  if (year) for (let m = 1; m <= 12; m++) keys.push(`${year}-${String(m).padStart(2, '0')}`);
+  else {
+    const all = [...S.commandes.filter(c => c.statut === 'Vendu').map(c => dateRef(c)), ...S.depenses.map(d => d.date_achat)].filter(Boolean).sort();
+    if (all.length) { let [y, m] = all[0].slice(0, 7).split('-').map(Number); const [ey, em] = all[all.length - 1].slice(0, 7).split('-').map(Number); while (y < ey || (y === ey && m <= em)) { keys.push(`${y}-${String(m).padStart(2, '0')}`); m++; if (m > 12) { m = 1; y++; } } }
+  }
+  return keys.map(k => {
+    const ventes = S.commandes.filter(c => c.statut === 'Vendu' && dateRef(c).startsWith(k)).reduce((s, c) => s + montant(c), 0);
+    const deps = S.depenses.filter(d => (d.date_achat || '').startsWith(k));
+    const dep = CATS.map(([cat]) => [cat, deps.filter(d => (d.categorie || 'Autre') === cat).reduce((s, d) => s + (Number(d.prix_total) || 0), 0)]);
+    return { key: k, label: year ? MOIS[Number(k.slice(5)) - 1] : `${MOIS[Number(k.slice(5)) - 1]} ${k.slice(2, 4)}`, ventes, dep, depTotal: dep.reduce((s, x) => s + x[1], 0) };
+  });
 }
 function viewFinances() {
-  const art = id => S.articles.find(a => a.id === id);
-  const vendues = S.commandes.filter(c => c.statut === 'Vendu' && inPeriod(c.date_vente));
-  const offertes = S.commandes.filter(c => c.statut === 'Offert' && inPeriod(c.date_vente));
-  const ca = vendues.reduce((s, c) => s + (c.prix_vente || 0) * (c.quantite || 1), 0);
-  const pieces = vendues.reduce((s, c) => s + (c.quantite || 1), 0);
-  const cout = [...vendues, ...offertes].reduce((s, c) => s + ((c.prix_revient ?? art(c.article_id)?.prix_revient) || 0) * (c.quantite || 1), 0);
-  const deps = S.depenses.filter(d => inPeriod(d.date_achat));
+  const y = S.fin.year;
+  const vendues = S.commandes.filter(c => c.statut === 'Vendu' && inPeriod(dateRef(c), { year: y }));
+  const ventes = vendues.reduce((s, c) => s + montant(c), 0);
+  const deps = S.depenses.filter(d => !y || (d.date_achat || '').startsWith(y));
   const totDep = deps.reduce((s, d) => s + (Number(d.prix_total) || 0), 0);
-  const aVenir = S.commandes.filter(c => ACTIFS.includes(c.statut)).reduce((s, c) => s + (c.prix_vente || 0) * (c.quantite || 1), 0);
-  const byArt = new Map(); vendues.forEach(c => byArt.set(c.article, (byArt.get(c.article) || 0) + (c.prix_vente || 0) * (c.quantite || 1)));
-  const top = [...byArt].sort((a, b) => b[1] - a[1]).slice(0, 6); const maxA = top[0]?.[1] || 1;
-  const byCercle = new Map(); vendues.forEach(c => byCercle.set(c.cercle || '—', (byCercle.get(c.cercle || '—') || 0) + (c.prix_vente || 0) * (c.quantite || 1)));
-  const cercles = [...byCercle].sort((a, b) => b[1] - a[1]); const maxC = cercles[0]?.[1] || 1;
-  const label = { mois: 'ce mois-ci', annee: 'cette année', tout: 'depuis le début' }[S.finPeriod];
+  const cout = vendues.reduce((s, c) => s + (coutUnit(c) || 0) * qte(c), 0);
+  const months = finMonths(y);
+  CHARTS.fin = { type: 'finance', months, h: 250 };
+  const usedCats = CATS.filter(([k]) => deps.some(d => (d.categorie || 'Autre') === k));
+  const byCat = sumBy(deps, d => d.categorie || 'Autre', d => Number(d.prix_total) || 0);
+  const shown = S.fin.cat ? deps.filter(d => (d.categorie || 'Autre') === S.fin.cat) : deps;
+  const label = y ? `en ${y}` : 'depuis le début';
   return `${pageHead('Finances', { right: settingsBtn })}
-  <div class="toolbar" style="top:calc(72px + var(--safe-t))"><div class="chips" style="padding-top:0">
-    ${[['mois', 'Ce mois'], ['annee', 'Cette année'], ['tout', 'Tout']].map(([k, l]) => `<button class="chip" data-act="period" data-v="${k}" aria-pressed="${S.finPeriod === k}">${l}</button>`).join('')}
+  <div class="toolbar"><div class="chips" style="padding-top:0">
+    ${years().map(yy => chip('fin-year', 'year', yy, yy, y === yy)).join('')}${chip('fin-year', 'year', '', 'Tout', !y)}
   </div></div>
   <div class="kpis">
-    <div class="card kpi big"><div class="l">Bénéfice ${label}</div><div class="v">${eur(ca - totDep)}</div><div class="s">Ventes ${eur(ca)} − dépenses ${eur(totDep)}</div></div>
-    <div class="card kpi"><div class="l">Ventes</div><div class="v">${eur(ca)}</div><div class="s">${pieces} pièce${pieces > 1 ? 's' : ''} vendue${pieces > 1 ? 's' : ''}</div></div>
+    <div class="card kpi big"><div class="l">Résultat ${label}</div><div class="v">${eur(ventes - totDep)}</div><div class="s">Ventes ${eur(ventes)} − dépenses ${eur(totDep)}</div></div>
+    <div class="card kpi"><div class="l">Ventes</div><div class="v">${eur(ventes)}</div><div class="s">statut « Vendu »</div></div>
     <div class="card kpi"><div class="l">Dépenses</div><div class="v">${eur(totDep)}</div><div class="s">${deps.length} achat${deps.length > 1 ? 's' : ''}</div></div>
-    <div class="card kpi"><div class="l">Coût matière</div><div class="v">${eur(cout)}</div><div class="s">estimé (fiches modèles)</div></div>
-    <div class="card kpi"><div class="l">En commande</div><div class="v">${eur(aVenir)}</div><div class="s">à encaisser</div></div>
   </div>
-  ${top.length ? `<div class="section-title">${I.bag}<span>Ventes par article</span></div>
-  <div class="card block" style="margin:0 16px"><div class="bars">${top.map(([k, v]) => `<div class="bar-row"><span>${esc(k)}</span><div class="b"><i style="width:${v / maxA * 100}%"></i></div><span>${eur(v)}</span></div>`).join('')}</div></div>` : ''}
-  ${cercles.length ? `<div class="section-title">${I.user}<span>Ventes par cercle</span></div>
-  <div class="card block" style="margin:0 16px"><div class="bars">${cercles.map(([k, v]) => `<div class="bar-row"><span>${esc(k)}</span><div class="b"><i style="width:${v / maxC * 100}%;background:var(--olive-600)"></i></div><span>${eur(v)}</span></div>`).join('')}</div></div>` : ''}
-  <div class="section-title">${I.cart}<span>Dépenses</span><span class="count">${deps.length}</span></div>
-  ${deps.length ? `<div class="list-wrap"><div class="list tight">${deps.map(d => `<a class="exp" href="#/depense/${d.id}"><span class="a">${esc(d.article)}</span><span class="p">${eur(d.prix_total)}</span><span class="m">${fdate(d.date_achat)} · ${esc(d.fournisseur || '')}${Number(d.quantite) !== 1 ? ` · ${Number(d.quantite)} × ${eur(d.prix_unitaire)}` : ''}</span></a>`).join('')}</div></div>` : `<div class="empty">Aucune dépense ${label}.</div>`}
+  <div class="section-title">${I.chart}<span>Ventes et dépenses par mois</span></div>
+  <div class="card block chart-card" style="margin:0 16px">
+    <div class="fig" data-chart="fin" style="height:250px"></div>
+    ${legend([['Ventes', SALES_COLOR], ...usedCats])}
+  </div>
+  ${byCat.length ? `<div class="section-title">${I.cart}<span>Dépenses par catégorie</span></div>
+  <div class="card block" style="margin:0 16px">${barsList(byCat, { fmt: eur })}<p class="hint" style="margin:12px 0 0">Coût matière estimé des pièces vendues (d'après les fiches modèles) : <b>${eur(cout)}</b></p></div>` : ''}
+  <div class="section-title">${I.cart}<span>Dépenses</span><span class="count">${shown.length}</span></div>
+  <div class="chips pad-x">${chip('fin-cat', 'cat', '', 'Toutes', !S.fin.cat)}${CATS.filter(([k]) => deps.some(d => (d.categorie || 'Autre') === k)).map(([k]) => chip('fin-cat', 'cat', k, k, S.fin.cat === k, deps.filter(d => (d.categorie || 'Autre') === k).length)).join('')}</div>
+  ${shown.length ? `<div class="list-wrap" style="margin-top:8px"><div class="list tight">${shown.map(d => `<a class="exp" href="#/depense/${d.id}"><span class="a"><i class="cat-dot" style="background:${catColor(d.categorie)}"></i>${esc(d.article)}</span><span class="p">${eur(d.prix_total)}</span><span class="m">${fdate(d.date_achat)} · ${esc(d.categorie || 'Autre')}${d.fournisseur ? ' · ' + esc(d.fournisseur) : ''}${Number(d.quantite) !== 1 ? ` · ${Number(d.quantite)} × ${eur(d.prix_unitaire)}` : ''}</span></a>`).join('')}</div></div>
+  <p class="hint pad-x" style="margin-top:8px">Total affiché : <b>${eur(shown.reduce((s, d) => s + (Number(d.prix_total) || 0), 0))}</b></p>` : `<div class="empty">Aucune dépense ${label}.</div>`}
   <div class="spacer"></div><div class="spacer"></div>
   <a class="fab" href="#/depense/new" aria-label="Nouvelle dépense">${I.plus}</a>
   ${nav('finances')}`;
 }
 function viewDepense(id) {
-  const d = id === 'new' ? { date_achat: today(), quantite: 1 } : S.depenses.find(x => x.id === Number(id));
+  const d = id === 'new' ? { date_achat: today(), quantite: 1, categorie: 'Tissus' } : S.depenses.find(x => x.id === Number(id));
   if (!d) return `${pageHead('Dépense', { back: true })}<div class="empty">Dépense introuvable.</div>${nav('finances')}`;
   const fournisseurs = uniq(S.depenses.map(x => x.fournisseur));
   return `${pageHead(d.id ? 'Dépense' : 'Nouvelle dépense', { back: true })}
   <form class="form" id="dep-form" data-id="${d.id || ''}" autocomplete="off">
     <div class="card fieldset">
       <div class="field"><label for="d-article">Article acheté</label><input id="d-article" name="article" value="${esc(d.article)}" placeholder="Ex. Velours côtelé ocre 1 m"></div>
+      <div class="field"><label>Catégorie</label><div class="cat-pick">${CATS.map(([k, c]) => `<button type="button" class="chip" data-act="dcat" data-v="${esc(k)}" aria-pressed="${(d.categorie || 'Autre') === k}"><i class="cat-dot" style="background:${c}"></i>${esc(k)}</button>`).join('')}</div><input type="hidden" name="categorie" id="d-cat" value="${esc(d.categorie || 'Autre')}"></div>
       <div class="row2">
         <div class="field"><label for="d-date">Date d'achat</label><input id="d-date" type="date" name="date_achat" value="${esc(d.date_achat)}"></div>
         <div class="field"><label for="d-four">Fournisseur</label><input id="d-four" name="fournisseur" list="dl-four" value="${esc(d.fournisseur)}"></div>
@@ -640,7 +909,7 @@ function viewDepense(id) {
 }
 async function saveDepense(btn) {
   const fm = $('#dep-form'); const id = fm.dataset.id ? Number(fm.dataset.id) : null; const g = n => fm.elements[n].value.trim();
-  const d = { article: g('article'), date_achat: g('date_achat') || today(), fournisseur: g('fournisseur') || null, ref: g('ref') || null,
+  const d = { article: g('article'), categorie: g('categorie') || 'Autre', date_achat: g('date_achat') || today(), fournisseur: g('fournisseur') || null, ref: g('ref') || null,
     quantite: num(g('quantite')) ?? 1, prix_unitaire: num(g('prix_unitaire')), prix_total: num(g('prix_total')) };
   if (d.prix_total == null && d.prix_unitaire != null) d.prix_total = Math.round(d.quantite * d.prix_unitaire * 100) / 100;
   if (!d.article) { toast("Indique l'article acheté"); return; }
@@ -651,6 +920,75 @@ async function saveDepense(btn) {
   if (id) Object.assign(S.depenses.find(x => x.id === id), data); else S.depenses.unshift(data);
   S.depenses.sort((a, b) => b.date_achat.localeCompare(a.date_achat));
   toast('Dépense enregistrée'); location.replace('#/finances');
+}
+
+/* -------- Dashboard -------- */
+function viewDashboard() {
+  const D = S.dash;
+  const statuts = ['Vendu', ...(D.termine ? ['Terminé'] : []), ...(D.offert ? ['Offert'] : [])];
+  const sales = S.commandes.filter(c => statuts.includes(c.statut) && inPeriod(dateRef(c), D));
+  const ca = sales.reduce((s, c) => s + montant(c), 0);
+  const nb = sales.reduce((s, c) => s + qte(c), 0);
+  const paniers = new Set(sales.map(c => (c.cliente || '?') + '|' + dateRef(c))).size;
+  const clients = new Set(sales.map(c => c.cliente).filter(Boolean)).size;
+  const dep = S.depenses.filter(d => inPeriod(d.date_achat, D)).reduce((s, d) => s + (Number(d.prix_total) || 0), 0);
+  // Mois de la période
+  let mks = [];
+  if (D.year) { const ms = D.trim ? [1, 2, 3].map(i => (D.trim - 1) * 3 + i) : [...Array(12).keys()].map(i => i + 1); mks = ms.map(m => `${D.year}-${String(m).padStart(2, '0')}`); }
+  else mks = uniq(sales.map(c => dateRef(c).slice(0, 7)));
+  if (D.year && !D.trim) { // on retire les mois vides de début et de fin
+    const has = k => sales.some(c => dateRef(c).startsWith(k));
+    while (mks.length > 1 && !has(mks[0])) mks.shift();
+    while (mks.length > 1 && !has(mks[mks.length - 1]) && mks[mks.length - 1] > today().slice(0, 7)) mks.pop();
+  }
+  CHARTS.act = { type: 'activity', h: 240, months: mks.map(k => { const r = sales.filter(c => dateRef(c).startsWith(k)); return { label: D.year ? MOIS[Number(k.slice(5)) - 1] : `${MOIS[Number(k.slice(5)) - 1]} ${k.slice(2, 4)}`, q: r.reduce((s, c) => s + qte(c), 0), e: r.reduce((s, c) => s + montant(c), 0) }; }) };
+  const byClientE = sumBy(sales, c => c.cliente, montant), byClientQ = sumBy(sales, c => c.cliente, () => 1);
+  const byCercleQ = sumBy(sales, c => c.cercle, () => 1), byCercleE = new Map(sumBy(sales, c => c.cercle, montant));
+  const byArtE = sumBy(sales, c => c.article, montant), byArtQ = sumBy(sales, c => c.article, qte);
+  const qOf = new Map(byArtQ);
+  // Rentabilité unitaire moyenne (prix − coût matière) par article
+  const margins = new Map();
+  sales.forEach(c => { const cu = coutUnit(c); if (cu == null || c.prix_vente == null) return; const m = margins.get(c.article) || { s: 0, n: 0 }; m.s += (Number(c.prix_vente) - cu) * qte(c); m.n += qte(c); margins.set(c.article, m); });
+  const bestMargin = [...margins].map(([k, m]) => [k, m.s / m.n, m.s]).sort((a, b) => b[1] - a[1])[0];
+  const kpi = (l, v, s = '') => `<div class="card kpi"><div class="l">${l}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
+  const hero = (l, name, v) => `<div class="card hero-kpi"><div class="l">${l}</div><div class="name">${esc(name || '—')}</div><div class="v">${v}</div></div>`;
+  const periodLabel = D.year ? (D.trim ? `T${D.trim} ${D.year}` : D.year) : 'depuis le début';
+  return `${pageHead('Dashboard', { right: settingsBtn })}
+  <div class="toolbar">
+    <div class="chips" style="padding-top:0">${years().map(y => chip('dset', 'year', y, y, D.year === y)).join('')}${chip('dset', 'year', '', 'Tout', !D.year)}</div>
+    ${D.year ? `<div class="chips tight">${chip('dset', 'trim', '', 'Année', !D.trim)}${[1, 2, 3, 4].map(t => chip('dset', 'trim', String(t), 'Trim ' + t, String(D.trim) === String(t))).join('')}</div>` : ''}
+    <div class="chips tight"><span class="flabel">Compter aussi</span>${chip('dtoggle', 'termine', '1', 'Terminé', D.termine)}${chip('dtoggle', 'offert', '1', 'Offert', D.offert)}</div>
+  </div>
+
+  <div class="dash-h">${I.chart}<span>Activité</span><small>${esc(periodLabel)}</small></div>
+  <div class="kpis five">
+    <div class="card kpi big"><div class="l">Entrées</div><div class="v">${eur(ca)}</div><div class="s">Résultat après dépenses : <b>${eur(ca - dep)}</b> (dépenses ${eur(dep)})</div></div>
+    ${kpi('Articles vendus', nb)}${kpi('Panier moyen', eur(paniers ? ca / paniers : 0), `${paniers} achat${paniers > 1 ? 's' : ''}`)}${kpi('Clientes', clients)}
+  </div>
+  <div class="card block chart-card" style="margin:12px 16px 0">
+    <h3 style="margin-bottom:6px">Articles vendus et total des ventes par mois</h3>
+    <div class="fig" data-chart="act" style="height:240px"></div>
+    ${legend([['Nb d\'articles', '#d1ff97'], ['Ventes (€)', '#4a5a30']])}
+  </div>
+
+  <div class="dash-h">${I.user}<span>Clientes</span></div>
+  <div class="hero-kpis">
+    ${hero('Meilleure cliente', byClientE[0]?.[0], eur(byClientE[0]?.[1] || 0))}
+    ${hero('Plus fidèle', byClientQ[0]?.[0], (byClientQ[0]?.[1] || 0) + ' commandes')}
+    ${hero('Cercle principal', byCercleQ[0]?.[0], (byCercleQ[0]?.[1] || 0) + ' commandes')}
+  </div>
+  <div class="card block" style="margin:12px 16px 0"><h3>Commandes par cercle</h3>${byCercleQ.length ? barsList(byCercleQ, { color: 'var(--olive-600)', extra: k => eur(byCercleE.get(k) || 0) }) : '<p class="muted">Aucune vente.</p>'}</div>
+  <div class="card block" style="margin:12px 16px 0"><h3>Top clientes</h3>${byClientE.length ? barsList(byClientE.slice(0, 8), { fmt: eur, extra: k => (byClientQ.find(x => x[0] === k)?.[1] || 0) + ' cmd' }) : '<p class="muted">Aucune vente.</p>'}</div>
+
+  <div class="dash-h">${I.bag}<span>Produits</span></div>
+  <div class="hero-kpis two">
+    ${hero('Le plus vendu', byArtQ[0]?.[0], (byArtQ[0]?.[1] || 0) + ' pièces')}
+    ${hero('Le plus rentable', bestMargin?.[0], bestMargin ? `+${eur(bestMargin[1])} / pièce` : '—')}
+  </div>
+  <div class="card block" style="margin:12px 16px 0"><h3>Ventes par article</h3>${byArtE.length ? barsList(byArtE, { fmt: eur, extra: k => (qOf.get(k) || 0) + ' pc' }) : '<p class="muted">Aucune vente.</p>'}</div>
+  <p class="hint pad-x" style="margin-top:14px">Les montants comptent les commandes « Vendu » à leur date de vente${D.termine || D.offert ? ', plus ' + [D.termine && '« Terminé »', D.offert && '« Offert »'].filter(Boolean).join(' et ') : ''}. Rentabilité = prix de vente − prix de revient de la fiche modèle (hors temps de travail).</p>
+  <div class="spacer"></div>
+  ${nav('dashboard')}`;
 }
 
 /* ============================ Modales ============================ */
@@ -682,7 +1020,7 @@ function openSettings() {
     const k = b.dataset.m;
     if (k === 'refresh') { await loadAll(); route(); toast('Données à jour'); }
     if (k === 'csv-c') exportCsv('commandes', S.commandes, ['id', 'type', 'article', 'version', 'taille', 'quantite', 'nb_tissus', 'tissu1', 'tissu2', 'delai', 'statut', 'cliente', 'note', 'cercle', 'prix_vente', 'date_vente', 'created_at']);
-    if (k === 'csv-d') exportCsv('depenses', S.depenses, ['date_achat', 'fournisseur', 'ref', 'article', 'quantite', 'prix_unitaire', 'prix_total']);
+    if (k === 'csv-d') exportCsv('depenses', S.depenses, ['date_achat', 'categorie', 'fournisseur', 'ref', 'article', 'quantite', 'prix_unitaire', 'prix_total']);
     if (k === 'csv-a') exportCsv('catalogue', S.articles, ART_FIELDS.map(f => f[0]));
     if (k === 'logout') { await sb.auth.signOut(); }
   });
@@ -755,21 +1093,27 @@ function route() {
     case 'dupliquer': html = viewOrderForm({ dup: p1 }); break;
     case 'catalogue': html = viewCatalogue(); break;
     case 'article': html = viewArticle(p1); break;
-    case 'article-edit': html = viewArticleEdit(p1); break;
+    case 'article-edit': html = viewArticleEdit(p1, params); break;
     case 'finances': html = viewFinances(); break;
     case 'depense': html = viewDepense(p1); break;
+    case 'dashboard': html = viewDashboard(); break;
     default: html = viewHome();
   }
   app.innerHTML = html;
   window.scrollTo(0, 0);
   if (p0 === 'commandes') renderCmdList();
   if (p0 === 'catalogue') renderCatList();
+  if (p0 === 'article-edit') renderCostLines();
   if (p0 === 'nouvelle' || p0 === 'modifier' || p0 === 'dupliquer') { FORM.modelName = null; FORM._autoPrice = !FORM.editing; renderModelZone(); }
+  drawCharts(app);
   hydratePhotos(app);
 }
+let _rz; window.addEventListener('resize', () => { clearTimeout(_rz); _rz = setTimeout(() => drawCharts(), 150); });
 
 /* ============================ Événements ============================ */
 document.addEventListener('click', async e => {
+  const row = e.target.closest('tr[data-href]');
+  if (row && !e.target.closest('a,button')) { location.hash = row.dataset.href; return; }
   const t = e.target.closest('[data-act]'); if (!t) return;
   const act = t.dataset.act;
   if (t.tagName === 'INPUT') return;
@@ -777,8 +1121,16 @@ document.addEventListener('click', async e => {
     case 'back': history.length > 1 ? history.back() : (location.hash = '#/'); break;
     case 'settings': openSettings(); break;
     case 'new-order': location.hash = '#/nouvelle/standard'; break;
+    case 'view-toggle': { const k = t.dataset.k; S.view[k] = S.view[k] === 'liste' ? 'details' : 'liste'; store('view-' + k, S.view[k]); route(); break; }
     case 'filter': S.filter.statut = t.dataset.v; $$('.chip[data-act=filter]').forEach(c => c.setAttribute('aria-pressed', c === t)); renderCmdList(); break;
-    case 'period': S.finPeriod = t.dataset.v; route(); break;
+    case 'toggle-filters': S.showFilters = !S.showFilters; $('[data-act=toggle-filters].filter-btn')?.setAttribute('aria-expanded', S.showFilters); renderCmdList(); break;
+    case 'fset': S.filter[t.dataset.k] = t.dataset.v; if (t.dataset.k === 'trim' && t.dataset.v) S.filter.month = ''; renderCmdList(); break;
+    case 'fclear': if (t.dataset.k === 'all') Object.assign(S.filter, { year: '', trim: '', month: '', cliente: '', cercle: '' }); else S.filter[t.dataset.k] = ''; renderCmdList(); break;
+    case 'fin-year': S.fin.year = t.dataset.v; route(); break;
+    case 'fin-cat': S.fin.cat = t.dataset.v; route(); window.scrollTo(0, document.body.scrollHeight); break;
+    case 'dset': S.dash[t.dataset.k] = t.dataset.v; if (t.dataset.k === 'year' && !t.dataset.v) S.dash.trim = ''; route(); break;
+    case 'dtoggle': S.dash[t.dataset.k] = !S.dash[t.dataset.k]; route(); break;
+    case 'dcat': $('#d-cat').value = t.dataset.v; $$('[data-act=dcat]').forEach(b => b.setAttribute('aria-pressed', b === t)); break;
     case 'ftype':
       FORM.c.type = t.dataset.v; $$('[data-act=ftype]').forEach(b => b.setAttribute('aria-pressed', b === t));
       if (FORM.c.type === 'specifique') { FORM.c.article_id = null; } renderModelZone(); break;
@@ -788,6 +1140,8 @@ document.addEventListener('click', async e => {
       const dv = $('#f-dv'); if (['Vendu', 'Offert'].includes(t.dataset.v) && dv && !dv.value) dv.value = today();
       break;
     }
+    case 'cost-add': AF.lines.push(t.dataset.t === 'tissu' ? { t: 'tissu', label: '', n: 1, l: '', h: '', prix: '', laize: 140 } : { t: 'fourniture', label: '', q: 1, pu: '' }); AF.auto = true; renderCostLines(); $$('.cost-line .cl-label').pop()?.focus(); break;
+    case 'cost-del': AF.lines.splice(Number(t.dataset.i), 1); renderCostLines(); break;
     case 'save-order': saveOrder(t); break;
     case 'save-article': saveArticle(t); break;
     case 'save-dep': saveDepense(t); break;
@@ -809,7 +1163,9 @@ document.addEventListener('click', async e => {
     }
     case 'del-article': {
       const id = Number(t.dataset.id); if (!await confirmBox('Supprimer ce modèle du catalogue ?')) return;
+      const a = S.articles.find(x => x.id === id);
       const { error } = await sb.from('articles').delete().eq('id', id); if (error) return toast('Erreur : ' + error.message);
+      if (a?.photo_path) sb.storage.from('photos').remove([a.photo_path]);
       S.articles = S.articles.filter(x => x.id !== id); S.commandes.forEach(c => { if (c.article_id === id) c.article_id = null; });
       toast('Modèle supprimé'); location.replace('#/catalogue'); break;
     }
@@ -824,10 +1180,14 @@ document.addEventListener('change', async e => {
   const t = e.target;
   if (t.id === 'f-model') { FORM.modelName = t.value; FORM.c.article_id = null; renderModelZone(); }
   if (t.id === 'f-photo' && t.files[0]) { FORM.photo = t.files[0]; $('#photo-label').textContent = '✓ ' + t.files[0].name.slice(0, 28); }
+  if (t.id === 'f-year') { S.filter.year = t.value; renderCmdList(); }
+  if (t.id === 'f-month') { S.filter.month = t.value; if (t.value) S.filter.trim = ''; renderCmdList(); }
+  if (t.id === 'f-cliente') { S.filter.cliente = t.value; renderCmdList(); }
   if (t.dataset.act === 'photo' && t.files[0]) {
-    const id = Number(t.dataset.id); const c = S.commandes.find(x => x.id === id);
+    const id = Number(t.dataset.id), table = t.dataset.table;
+    const row = (table === 'commandes' ? S.commandes : S.articles).find(x => x.id === id);
     toast('Envoi de la photo…');
-    try { await uploadPhoto(id, t.files[0], c.photo_path); toast('Photo enregistrée'); route(); }
+    try { await uploadPhoto(table, id, t.files[0], row?.photo_path); toast('Photo enregistrée'); route(); }
     catch (err) { toast('Erreur photo : ' + err.message); }
   }
 });
@@ -836,6 +1196,12 @@ document.addEventListener('input', e => {
   if (t.id === 'q') { S.filter.q = t.value; clearTimeout(t._d); t._d = setTimeout(renderCmdList, 120); }
   if (t.id === 'cq') { S.catQ = t.value; renderCatList(); }
   if (t.id === 'f-prix') FORM._autoPrice = false;
+  if (t.id === 'a-prix_revient') AF.auto = false;
+  const cl = t.closest('.cost-line');
+  if (cl && t.dataset.k) {
+    const l = AF.lines[Number(cl.dataset.i)]; l[t.dataset.k] = t.value;
+    $('.cl-cost', cl).textContent = eur(lineCost(l)); updateCostTotal();
+  }
   if (t.id === 'd-q' || t.id === 'd-pu') {
     const q = num($('#d-q').value), pu = num($('#d-pu').value);
     if (q != null && pu != null) $('#d-pt').value = Math.round(q * pu * 100) / 100;
