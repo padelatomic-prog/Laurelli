@@ -896,7 +896,7 @@ function viewFinances() {
   ${nav('finances')}`;
 }
 function viewDepense(id) {
-  DEP.file = null;
+  DEP.file = null; DEP.lines = []; DEP.ticketTotal = null;
   const d = id === 'new' ? { date_achat: today(), quantite: 1, categorie: 'Tissus' } : S.depenses.find(x => x.id === Number(id));
   if (!d) return `${pageHead('Dépense', { back: true })}<div class="empty">Dépense introuvable.</div>${nav('finances')}`;
   const fournisseurs = uniq(S.depenses.map(x => x.fournisseur));
@@ -907,19 +907,26 @@ function viewDepense(id) {
       <div id="scan-status" class="hint">Photographie le ticket bien à plat : la date, le magasin et le total sont lus automatiquement. Vérifie ensuite les champs.</div>
       <div id="scan-preview">${d.justificatif_path ? `<button type="button" class="justif" data-act="open-photo" data-path="${esc(d.justificatif_path)}">${/\.pdf$/i.test(d.justificatif_path) ? `<span class="pdf-ico">PDF</span>` : `<img data-photo="${esc(d.justificatif_path)}" alt="Justificatif">`}<span>Voir le justificatif</span></button>` : ''}</div>
     </div>
+    <div class="card fieldset multi-only" id="dep-lines-card">
+      <h3>Articles du ticket</h3>
+      <div id="dep-lines"></div>
+      <button type="button" class="btn soft" data-act="dl-add">${I.plus} Ajouter une ligne</button>
+      <div class="cost-total" id="dep-lines-total"></div>
+    </div>
     <div class="card fieldset">
-      <div class="field"><label for="d-article">Article acheté</label><input id="d-article" name="article" value="${esc(d.article)}" placeholder="Ex. Velours côtelé ocre 1 m"></div>
-      <div class="field"><label>Catégorie</label><div class="cat-pick">${CATS.map(([k, c]) => `<button type="button" class="chip" data-act="dcat" data-v="${esc(k)}" aria-pressed="${(d.categorie || 'Autre') === k}"><i class="cat-dot" style="background:${c}"></i>${esc(k)}</button>`).join('')}</div><input type="hidden" name="categorie" id="d-cat" value="${esc(d.categorie || 'Autre')}"></div>
+      <div class="field single-only"><label for="d-article">Article acheté</label><input id="d-article" name="article" value="${esc(d.article)}" placeholder="Ex. Velours côtelé ocre 1 m"></div>
+      <div class="field single-only"><label>Catégorie</label><div class="cat-pick">${CATS.map(([k, c]) => `<button type="button" class="chip" data-act="dcat" data-v="${esc(k)}" aria-pressed="${(d.categorie || 'Autre') === k}"><i class="cat-dot" style="background:${c}"></i>${esc(k)}</button>`).join('')}</div><input type="hidden" name="categorie" id="d-cat" value="${esc(d.categorie || 'Autre')}"></div>
       <div class="row2">
         <div class="field"><label for="d-date">Date d'achat</label><input id="d-date" type="date" name="date_achat" value="${esc(d.date_achat)}"></div>
         <div class="field"><label for="d-four">Fournisseur</label><input id="d-four" name="fournisseur" list="dl-four" value="${esc(d.fournisseur)}"></div>
       </div>
-      <div class="row3">
+      <div class="row3 single-only">
         <div class="field"><label for="d-q">Quantité</label><input id="d-q" name="quantite" inputmode="decimal" value="${esc(d.quantite != null ? Number(d.quantite) : '')}"></div>
         <div class="field"><label for="d-pu">Prix unitaire</label><input id="d-pu" name="prix_unitaire" inputmode="decimal" value="${esc(d.prix_unitaire != null ? Number(d.prix_unitaire) : '')}"></div>
         <div class="field"><label for="d-pt">Total TTC</label><input id="d-pt" name="prix_total" inputmode="decimal" value="${esc(d.prix_total != null ? Number(d.prix_total) : '')}"></div>
       </div>
-      <div class="field"><label for="d-ref">Référence</label><input id="d-ref" name="ref" value="${esc(d.ref)}"></div>
+      <div class="field single-only"><label for="d-ref">Référence</label><input id="d-ref" name="ref" value="${esc(d.ref)}"></div>
+      ${d.id ? '' : `<button type="button" class="link-btn small single-only" data-act="dl-split">${I.plus} Plusieurs articles sur ce ticket</button>`}
     </div>
     <datalist id="dl-four">${fournisseurs.map(v => `<option value="${esc(v)}">`).join('')}</datalist>
     ${d.id ? `<button type="button" class="btn danger" data-act="del-dep" data-id="${d.id}">${I.trash} Supprimer</button>` : ''}
@@ -927,7 +934,41 @@ function viewDepense(id) {
   <div class="sticky-save"><button class="btn primary" style="width:100%" data-act="save-dep">Enregistrer</button></div>
   ${nav('finances')}`;
 }
+async function uploadJustif(ids) {
+  if (!DEP.file || !ids.length) return;
+  try {
+    toast('Envoi du justificatif…');
+    const pdf = isPdf(DEP.file);
+    const blob = pdf ? DEP.file : await compressImage(DEP.file, 2000);
+    const path = `depenses/${ids[0]}/${Date.now()}.${pdf ? 'pdf' : 'jpg'}`;
+    const { error: e1 } = await sb.storage.from('photos').upload(path, blob, { contentType: pdf ? 'application/pdf' : 'image/jpeg' });
+    if (e1) throw e1;
+    const olds = uniq(ids.map(i => S.depenses.find(x => x.id === i)?.justificatif_path));
+    const { error: e2 } = await sb.from('depenses').update({ justificatif_path: path }).in('id', ids);
+    if (e2) throw e2;
+    ids.forEach(i => { const x = S.depenses.find(y => y.id === i); if (x) x.justificatif_path = path; });
+    // on ne supprime l'ancien fichier que s'il n'est plus utilisé par une autre dépense
+    olds.filter(o => !S.depenses.some(x => x.justificatif_path === o)).forEach(o => sb.storage.from('photos').remove([o]));
+  } catch (err) { toast('Justificatif non enregistré : ' + err.message); }
+  DEP.file = null;
+}
+async function saveDepenseLines(btn) {
+  const fm = $('#dep-form'); const g = n => fm.elements[n].value.trim();
+  const lines = DEP.lines.filter(l => (l.article || '').trim() && num(l.prix_total) != null);
+  if (!lines.length) { toast('Ajoute au moins un article avec un prix'); return; }
+  const common = { date_achat: g('date_achat') || today(), fournisseur: g('fournisseur') || null };
+  const rows = lines.map(l => ({ ...common, article: l.article.trim(), ref: l.ref || null, categorie: l.categorie || 'Autre',
+    quantite: num(l.quantite) ?? 1, prix_unitaire: num(l.prix_unitaire) ?? num(l.prix_total), prix_total: num(l.prix_total) }));
+  btn.disabled = true;
+  const { data, error } = await sb.from('depenses').insert(rows).select();
+  if (error) { toast('Erreur : ' + error.message); btn.disabled = false; return; }
+  S.depenses.unshift(...data);
+  await uploadJustif(data.map(x => x.id));
+  S.depenses.sort((a, b) => b.date_achat.localeCompare(a.date_achat));
+  toast(`${data.length} dépenses enregistrées`); go('#/finances', true);
+}
 async function saveDepense(btn) {
+  if (DEP.lines.length) return saveDepenseLines(btn);
   const fm = $('#dep-form'); const id = fm.dataset.id ? Number(fm.dataset.id) : null; const g = n => fm.elements[n].value.trim();
   const d = { article: g('article'), categorie: g('categorie') || 'Autre', date_achat: g('date_achat') || today(), fournisseur: g('fournisseur') || null, ref: g('ref') || null,
     quantite: num(g('quantite')) ?? 1, prix_unitaire: num(g('prix_unitaire')), prix_total: num(g('prix_total')) };
@@ -938,28 +979,37 @@ async function saveDepense(btn) {
   const { data, error } = id ? await sb.from('depenses').update(d).eq('id', id).select().single() : await sb.from('depenses').insert(d).select().single();
   if (error) { toast('Erreur : ' + error.message); btn.disabled = false; return; }
   if (id) Object.assign(S.depenses.find(x => x.id === id), data); else S.depenses.unshift(data);
-  if (DEP.file) {
-    try {
-      toast('Envoi du justificatif…');
-      const pdf = isPdf(DEP.file);
-      const blob = pdf ? DEP.file : await compressImage(DEP.file, 2000);
-      const path = `depenses/${data.id}/${Date.now()}.${pdf ? 'pdf' : 'jpg'}`;
-      const { error: e1 } = await sb.storage.from('photos').upload(path, blob, { contentType: pdf ? 'application/pdf' : 'image/jpeg' });
-      if (e1) throw e1;
-      const old = data.justificatif_path;
-      const { error: e2 } = await sb.from('depenses').update({ justificatif_path: path }).eq('id', data.id);
-      if (e2) throw e2;
-      if (old) sb.storage.from('photos').remove([old]);
-      S.depenses.find(x => x.id === data.id).justificatif_path = path;
-    } catch (err) { toast('Justificatif non enregistré : ' + err.message); }
-    DEP.file = null;
-  }
+  await uploadJustif([data.id]);
   S.depenses.sort((a, b) => b.date_achat.localeCompare(a.date_achat));
   toast('Dépense enregistrée'); go('#/finances', true);
 }
 
+/* -------- Plusieurs articles sur un même ticket -------- */
+function renderDepLines() {
+  const fm = $('#dep-form'); if (!fm) return;
+  fm.classList.toggle('multi', DEP.lines.length > 0);
+  const el = $('#dep-lines'); if (!el) return;
+  el.innerHTML = DEP.lines.map((l, i) => `
+    <div class="dep-line" data-i="${i}">
+      <div class="cl-head"><input class="cl-label" data-k="article" value="${esc(l.article)}" placeholder="Article"><b class="cl-cost">${eur(num(l.prix_total))}</b><button type="button" class="icon-mini" data-act="dl-del" data-i="${i}" aria-label="Retirer">${I.close}</button></div>
+      <div class="cl-grid dl-grid">
+        <label>Qté<input data-k="quantite" inputmode="decimal" value="${esc(l.quantite ?? 1)}"></label>
+        <label>Prix unit.<input data-k="prix_unitaire" inputmode="decimal" value="${esc(l.prix_unitaire ?? '')}"></label>
+        <label>Total<input data-k="prix_total" inputmode="decimal" value="${esc(l.prix_total ?? '')}"></label>
+        <label>Catégorie<select data-k="categorie">${CATS.map(([k]) => `<option ${k === (l.categorie || 'Autre') ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label>
+      </div>
+    </div>`).join('');
+  updateDepLinesTotal();
+}
+function updateDepLinesTotal() {
+  const el = $('#dep-lines-total'); if (!el) return;
+  const tot = DEP.lines.reduce((t, l) => t + (num(l.prix_total) || 0), 0);
+  const diff = DEP.ticketTotal != null ? Math.round((DEP.ticketTotal - tot) * 100) / 100 : 0;
+  el.innerHTML = `<span>Total des ${DEP.lines.length} lignes${DEP.ticketTotal != null ? `<small style="display:block;font-weight:700">Total du ticket : ${eur(DEP.ticketTotal)}${Math.abs(diff) >= 0.01 ? ` · écart ${eur(diff)}` : ' ✓'}</small>` : ''}</span><b>${eur(tot)}</b>`;
+}
+
 /* -------- Scan de tickets (OCR dans le téléphone, rien n'est envoyé ailleurs) -------- */
-const DEP = { file: null, pending: null };
+const DEP = { file: null, pending: null, lines: [], ticketTotal: null };
 const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/';
 let _tess;
 function loadTesseract() {
@@ -972,13 +1022,71 @@ function loadTesseract() {
 }
 const amountRe = /(\d{1,4}(?:[ .]\d{3})*[.,]\d{2})(?!\d)/g;
 const toAmount = v => Number(String(v).replace(/[ .](?=\d{3}\b)/g, '').replace(',', '.'));
+function guessCat(txt) {
+  const t = norm(txt);
+  if (/tissu|coton|velours|popeline|poplin|lin\b|jersey|ouate|molleton|toile|isotherme|simili|daim|metre/.test(t)) return 'Tissus';
+  if (/mercerie|bouton|fermeture|zip|fil\b|bobine|aiguille|elastique|biais|ruban|pression|anneau|mousqueton|sangle|passepoil/.test(t)) return 'Mercerie';
+  if (/vistaprint|impression|flyer|carte|etiquette|publicite|badge/.test(t)) return 'Marketing';
+  if (/port|livraison|expedition|envoi/.test(t)) return 'Frais de port';
+  return null;
+}
+const sentence = s => { const x = s.toLowerCase().replace(/\s+-\s+/g, '-').replace(/\s+/g, ' ').trim(); return x.charAt(0).toUpperCase() + x.slice(1); };
+function parseLines(lines, ticketTotal) {
+  const items = []; let pending = null;
+  const qtyRe = /(\d+(?:[.,]\d+)?)\s*[xX×*]\s*(\d+[.,]\d{2})/;
+  const skip = /total|tva|btw|htva|remise|rendu|change|carte|cb\b|bancontact|visa|maestro|esp[eè]ces|cash|montant|taux|fid[eé]lit|ticket|op[eé]rateur|merci|nb article/i;
+  for (const raw of lines) {
+    const l = raw.replace(/\s+/g, ' ').trim();
+    if (/^(sous[- ]?)?total\b/i.test(l)) break;
+    const amounts = [...l.matchAll(amountRe)].map(m => m[1]);
+    const q = l.match(qtyRe);
+    const letters = (l.match(/[a-zà-ÿ]/gi) || []).length;
+    if (q) {
+      const before = l.slice(0, l.indexOf(q[0])).replace(/^[a-z]\s/i, '').trim();
+      let desc = (before.match(/[a-zà-ÿ]/gi) || []).length >= 3 ? before : pending?.desc;
+      const ref = (before.match(/[a-zà-ÿ]/gi) || []).length >= 3 ? (before.match(/^(\d{4,})\s/) || [])[1] : pending?.ref;
+      if (!desc) continue;
+      desc = desc.replace(/^\d{4,}\s+/, '');
+      const qte_ = toAmount(q[1]), pu = toAmount(q[2]);
+      const last = amounts.length ? toAmount(amounts[amounts.length - 1]) : null;
+      const total = last != null && Math.abs(last - pu) > 0.001 ? last : Math.round(qte_ * pu * 100) / 100;
+      items.push({ article: sentence(desc.replace(/\b(eur|€)\b/gi, '')), ref: ref || null, quantite: qte_, prix_unitaire: pu, prix_total: total });
+      pending = null; continue;
+    }
+    if (letters >= 3 && amounts.length && !skip.test(l)) {
+      const am = amounts[amounts.length - 1];
+      let desc = l.slice(0, l.lastIndexOf(am)).replace(/\b(eur|€)\b/gi, '').trim();
+      const ref = (desc.match(/^(\d{4,})\s/) || [])[1];
+      desc = desc.replace(/^\d{4,}\s+/, '');
+      if ((desc.match(/[a-zà-ÿ]/gi) || []).length >= 3) { const v = toAmount(am); items.push({ article: sentence(desc), ref: ref || null, quantite: 1, prix_unitaire: v, prix_total: v }); pending = null; continue; }
+    }
+    if (letters >= 3 && !amounts.length && !skip.test(l)) {
+      pending = { desc: l, ref: (l.match(/^(\d{4,})\s/) || [])[1] };
+    }
+  }
+  items.forEach(it => it.categorie = guessCat(it.article));
+  // Remise globale (ex. -5 %) : répartie sur les lignes pour retomber sur le total payé
+  const sum = items.reduce((t, i) => t + i.prix_total, 0);
+  if (items.length > 1 && ticketTotal != null && ticketTotal < sum - 0.009 && ticketTotal > sum * 0.5) {
+    const f = ticketTotal / sum; let acc = 0;
+    items.forEach((it, k) => {
+      it.prix_total = k === items.length - 1 ? Math.round((ticketTotal - acc) * 100) / 100 : Math.round(it.prix_total * f * 100) / 100;
+      acc += it.prix_total; it.prix_unitaire = Math.round(it.prix_total / (it.quantite || 1) * 100) / 100; it.remise = true;
+    });
+  }
+  return items;
+}
 function parseReceipt(text) {
   const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
   const out = {};
   // Total : lignes « total / à payer / montant », hors sous-total et TVA
   let total = null;
-  for (const l of lines) {
-    if (/total|payer|montant|ttc|net\b|eur\b|€/i.test(l) && !/sous[- ]?total|tva|btw|htva|hors|rendu|change/i.test(l)) {
+  const bad = /sous[- ]?total|tva|btw|htva|hors|rendu|change|remise|r[ée]duction|avantage|[ée]conomi|fid[ée]lit/i;
+  // 1) le DERNIER « Total » (après remises) ; 2) sinon la plus grosse ligne total/montant/TTC
+  const totals = lines.filter(l => /\btotal\b|net [àa] payer|[àa] payer/i.test(l) && !bad.test(l)).map(l => [...l.matchAll(amountRe)].pop()).filter(Boolean).map(m => toAmount(m[1])).filter(v => v > 0);
+  if (totals.length) total = totals[totals.length - 1];
+  else for (const l of lines) {
+    if (/payer|montant|ttc|net\b|eur\b|€/i.test(l) && !bad.test(l)) {
       const m = [...l.matchAll(amountRe)]; if (m.length) { const v = toAmount(m[m.length - 1][1]); if (v > 0 && (total == null || v > total)) total = v; }
     }
   }
@@ -997,6 +1105,12 @@ function parseReceipt(text) {
   // Magasin : première ligne « textuelle »
   const shop = lines.find(l => (l.match(/[a-zà-ÿ]/gi) || []).length >= 4 && (l.match(/\d/g) || []).length <= 2 && !/ticket|facture|bienvenue|welcome|reçu|recu/i.test(l));
   if (shop) out.fournisseur = shop.replace(/[^\p{L}\p{N} &'.-]/gu, '').trim().replace(/\s+/g, ' ').toLowerCase().replace(/(^|\s)\p{L}/gu, c => c.toUpperCase()).slice(0, 60);
+  // Fournisseur déjà connu dans tes dépenses ? (ex. « Mondial Tissus » plutôt que « MT-Mondial Textiles SA »)
+  const ntext = norm(text);
+  const known = uniq(S.depenses.map(d => d.fournisseur)).filter(f => f.length >= 4 && ntext.includes(norm(f))).sort((a, b) => b.length - a.length)[0];
+  if (known) out.fournisseur = known;
+  // Lignes d'articles (ex. « 315797 ISOTHERME RECTO - VERSO » puis « r 2 x 12.99EUR 25.98 »)
+  out.lines = parseLines(lines, out.prix_total);
   // Catégorie probable
   const t = norm(text);
   if (/tissu|coton|velours|popeline|lin\b|jersey|ouate|molleton|toile|metre/.test(t)) out.categorie = 'Tissus';
@@ -1065,8 +1179,13 @@ async function scanReceipt(file) {
     if (r.prix_total != null) { set('prix_total', r.prix_total); if (!fm.elements.prix_unitaire.value) set('prix_unitaire', r.prix_total); if (!fm.elements.quantite.value) set('quantite', 1); }
     if (!fm.elements.article.value && r.fournisseur) set('article', 'Achat ' + r.fournisseur);
     if (r.categorie) { $('#d-cat').value = r.categorie; $$('[data-act=dcat]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === r.categorie)); }
+    if (r.lines.length > 1) {
+      DEP.ticketTotal = r.prix_total ?? null;
+      DEP.lines = r.lines.map(l => ({ ...l, categorie: l.categorie || r.categorie || 'Autre' }));
+      renderDepLines();
+    }
     const found = [r.date_achat && 'date', r.fournisseur && 'magasin', r.prix_total != null && 'total'].filter(Boolean);
-    status.innerHTML = found.length ? `✓ Lu : ${found.join(', ')}. <b>Vérifie les champs</b> avant d'enregistrer.` : 'Je n\'ai pas réussi à lire ce ticket. Remplis les champs à la main ; le ticket sera quand même joint.';
+    status.innerHTML = found.length ? `✓ Lu : ${found.join(', ')}${DEP.lines.length ? ` et <b>${DEP.lines.length} articles</b>${DEP.lines.some(l => l.remise) ? ' (remise du ticket répartie sur les lignes)' : ''}` : ''}. <b>Vérifie les champs</b> avant d'enregistrer.` : 'Je n\'ai pas réussi à lire ce ticket. Remplis les champs à la main ; le ticket sera quand même joint.';
   } catch (err) {
     status.textContent = err.message + ' — le ticket sera quand même joint à la dépense.';
   }
@@ -1462,6 +1581,14 @@ document.addEventListener('click', async e => {
     }
     case 'cost-add': AF.lines.push(t.dataset.t === 'tissu' ? { t: 'tissu', label: '', n: 1, l: '', h: '', prix: '', laize: 140 } : { t: 'fourniture', label: '', q: 1, pu: '' }); AF.auto = true; renderCostLines(); $$('.cost-line .cl-label').pop()?.focus(); break;
     case 'cost-del': AF.lines.splice(Number(t.dataset.i), 1); renderCostLines(); break;
+    case 'dl-add': DEP.lines.push({ article: '', quantite: 1, prix_unitaire: '', prix_total: '', categorie: $('#d-cat')?.value || 'Autre' }); renderDepLines(); $$('.dep-line .cl-label').pop()?.focus(); break;
+    case 'dl-del': DEP.lines.splice(Number(t.dataset.i), 1); if (DEP.lines.length === 1) { const l = DEP.lines[0], fm = $('#dep-form'); fm.elements.article.value = l.article; fm.elements.quantite.value = l.quantite ?? 1; fm.elements.prix_unitaire.value = l.prix_unitaire ?? ''; fm.elements.prix_total.value = l.prix_total ?? ''; DEP.lines = []; } renderDepLines(); break;
+    case 'dl-split': {
+      const fm = $('#dep-form'); const g = n => fm.elements[n].value.trim();
+      DEP.lines = [{ article: g('article'), ref: g('ref') || null, quantite: num(g('quantite')) ?? 1, prix_unitaire: g('prix_unitaire'), prix_total: g('prix_total'), categorie: g('categorie') || 'Autre' },
+        { article: '', quantite: 1, prix_unitaire: '', prix_total: '', categorie: g('categorie') || 'Autre' }];
+      renderDepLines(); $$('.dep-line .cl-label').pop()?.focus(); break;
+    }
     case 'save-order': saveOrder(t); break;
     case 'save-article': saveArticle(t); break;
     case 'save-dep': saveDepense(t); break;
@@ -1500,13 +1627,14 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', async e => {
   const t = e.target;
+  if (t.closest?.('.dep-line') && t.dataset.k === 'categorie') DEP.lines[Number(t.closest('.dep-line').dataset.i)].categorie = t.value;
   if (t.id === 'f-model') { FORM.modelName = t.value; FORM.c.article_id = null; renderModelZone(); }
   if (t.id === 'f-photo' && t.files[0]) { FORM.photo = t.files[0]; $('#photo-label').textContent = '✓ ' + t.files[0].name.slice(0, 28); }
   if (t.id === 'f-year') { S.filter.year = t.value; renderCmdList(); }
   if (t.id === 'f-month') { S.filter.month = t.value; if (t.value) S.filter.trim = ''; renderCmdList(); }
   if (t.id === 'f-cliente') { S.filter.cliente = t.value; renderCmdList(); }
   if (t.id === 'd-scan' && t.files[0]) scanReceipt(t.files[0]);
-  if (t.id === 'set-scan' && t.files[0]) { DEP.pending = t.files[0]; $('.modal-bg')?.remove(); go('#/depense/new'); }
+  if (t.id === 'set-scan' && t.files[0]) { DEP.pending = t.files[0]; $('.modal-bg')?.remove(); if (location.hash === '#/depense/new') route(); else go('#/depense/new'); }
   if (t.dataset.act === 'photo' && t.files[0]) {
     const id = Number(t.dataset.id), table = t.dataset.table;
     const row = (table === 'commandes' ? S.commandes : S.articles).find(x => x.id === id);
@@ -1521,6 +1649,12 @@ document.addEventListener('input', e => {
   if (t.id === 'cq') { S.catQ = t.value; renderCatList(); }
   if (t.id === 'f-prix') FORM._autoPrice = false;
   if (t.id === 'a-prix_revient') AF.auto = false;
+  const dl = t.closest('.dep-line');
+  if (dl && t.dataset.k) {
+    const l = DEP.lines[Number(dl.dataset.i)]; l[t.dataset.k] = t.value;
+    if (t.dataset.k === 'quantite' || t.dataset.k === 'prix_unitaire') { const q = num(l.quantite), pu = num(l.prix_unitaire); if (q != null && pu != null) { l.prix_total = (Math.round(q * pu * 100) / 100).toString(); const pt = $('[data-k=prix_total]', dl); if (pt) pt.value = l.prix_total; } }
+    $('.cl-cost', dl).textContent = eur(num(l.prix_total)); updateDepLinesTotal();
+  }
   const cl = t.closest('.cost-line');
   if (cl && t.dataset.k) {
     const l = AF.lines[Number(cl.dataset.i)]; l[t.dataset.k] = t.value;
