@@ -376,8 +376,9 @@ function viewHome() {
     ${WAVE}
   </section>
   <section class="welcome">
-    <div><h2>Bienvenue&nbsp;!</h2>${FLOURISH}<p>${etabli.length ? `${etabli.length} pièce${etabli.length > 1 ? 's' : ''} sur l'établi.` : 'Prête à créer votre prochaine pièce ?'}</p></div>
-    ${ILLUS}
+    <div class="wt"><h2>Bienvenue&nbsp;!</h2>${FLOURISH}</div>
+    <p class="wp">${etabli.length ? `<b>${etabli.length}</b> pièce${etabli.length > 1 ? 's' : ''} sur l'établi.` : 'Prête à créer votre prochaine pièce ?'}</p>
+    <img class="illus-photo" src="/illustration.webp" alt="" width="760" height="478">
   </section>
   <div class="actions">
     <a class="action std" href="#/nouvelle/standard">${I.dress}<strong>Commande<br>standard</strong><span>Modèle parmi les créations</span></a>
@@ -902,9 +903,9 @@ function viewDepense(id) {
   return `${pageHead(d.id ? 'Dépense' : 'Nouvelle dépense', { back: true })}
   <form class="form" id="dep-form" data-id="${d.id || ''}" autocomplete="off">
     <div class="card fieldset scan-card">
-      <label class="btn primary scan-btn">${I.camera}<span>${d.justificatif_path ? 'Remplacer le justificatif' : 'Scanner un ticket ou une facture'}</span><input type="file" accept="image/*" hidden id="d-scan"></label>
+      <label class="btn primary scan-btn">${I.camera}<span>${d.justificatif_path ? 'Remplacer le justificatif' : 'Scanner un ticket ou une facture'}</span><input type="file" accept="image/*,application/pdf,.pdf" hidden id="d-scan"></label>
       <div id="scan-status" class="hint">Photographie le ticket bien à plat : la date, le magasin et le total sont lus automatiquement. Vérifie ensuite les champs.</div>
-      <div id="scan-preview">${d.justificatif_path ? `<button type="button" class="justif" data-act="open-photo" data-path="${esc(d.justificatif_path)}"><img data-photo="${esc(d.justificatif_path)}" alt="Justificatif"><span>Voir le justificatif</span></button>` : ''}</div>
+      <div id="scan-preview">${d.justificatif_path ? `<button type="button" class="justif" data-act="open-photo" data-path="${esc(d.justificatif_path)}">${/\.pdf$/i.test(d.justificatif_path) ? `<span class="pdf-ico">PDF</span>` : `<img data-photo="${esc(d.justificatif_path)}" alt="Justificatif">`}<span>Voir le justificatif</span></button>` : ''}</div>
     </div>
     <div class="card fieldset">
       <div class="field"><label for="d-article">Article acheté</label><input id="d-article" name="article" value="${esc(d.article)}" placeholder="Ex. Velours côtelé ocre 1 m"></div>
@@ -940,9 +941,10 @@ async function saveDepense(btn) {
   if (DEP.file) {
     try {
       toast('Envoi du justificatif…');
-      const blob = await compressImage(DEP.file, 2000);
-      const path = `depenses/${data.id}/${Date.now()}.jpg`;
-      const { error: e1 } = await sb.storage.from('photos').upload(path, blob, { contentType: 'image/jpeg' });
+      const pdf = isPdf(DEP.file);
+      const blob = pdf ? DEP.file : await compressImage(DEP.file, 2000);
+      const path = `depenses/${data.id}/${Date.now()}.${pdf ? 'pdf' : 'jpg'}`;
+      const { error: e1 } = await sb.storage.from('photos').upload(path, blob, { contentType: pdf ? 'application/pdf' : 'image/jpeg' });
       if (e1) throw e1;
       const old = data.justificatif_path;
       const { error: e2 } = await sb.from('depenses').update({ justificatif_path: path }).eq('id', data.id);
@@ -982,8 +984,11 @@ function parseReceipt(text) {
   }
   if (total == null) { const all = [...text.matchAll(amountRe)].map(m => toAmount(m[1])).filter(v => v > 0 && v < 100000); if (all.length) total = Math.max(...all); }
   if (total != null) out.prix_total = Math.round(total * 100) / 100;
-  // Date
-  const dm = text.match(/(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})/);
+  // Date (« 14 novembre 2026 » ou « 14/11/2026 »)
+  const MOISRE = ['janv', 'f[ée]v', 'mars', 'avr', 'mai', 'juin', 'juil', 'ao[uû]', 'sept', 'oct', 'nov', 'd[ée]c'];
+  const dl = text.match(/(\d{1,2})(?:er)?\s+(janv\w*|f[ée]v\w*|mars|avr\w*|mai|juin|juil\w*|ao[uû]t|sept\w*|oct\w*|nov\w*|d[ée]c\w*)\.?\s+(\d{4})/i);
+  if (dl) { const mi = MOISRE.findIndex(m => new RegExp('^' + m, 'i').test(dl[2])); if (mi >= 0) out.date_achat = `${dl[3]}-${String(mi + 1).padStart(2, '0')}-${String(dl[1]).padStart(2, '0')}`; }
+  const dm = !out.date_achat && text.match(/(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})/);
   if (dm) {
     let [, dd, mm, yy] = dm; if (yy.length === 2) yy = '20' + yy;
     const iso = `${yy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
@@ -1000,23 +1005,59 @@ function parseReceipt(text) {
   else if (/comptab|fiduciaire|expert/.test(t)) out.categorie = 'Comptable';
   return out;
 }
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+const isPdf = f => f && (f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
+let _pdfjs;
+async function loadPdfjs() {
+  if (!_pdfjs) { _pdfjs = await import(PDFJS + 'pdf.min.mjs'); _pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.mjs'; }
+  return _pdfjs;
+}
+// Facture PDF : on lit d'abord le texte du PDF (exact) ; si c'est un scan sans texte, on passe la 1re page en image pour l'OCR
+async function readPdf(file, status) {
+  const pdfjs = await loadPdfjs();
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  let text = '';
+  for (let p = 1; p <= Math.min(doc.numPages, 3); p++) {
+    const page = await doc.getPage(p);
+    const tc = await page.getTextContent();
+    const rows = new Map();
+    tc.items.forEach(it => { if (!it.str?.trim()) return; const y = Math.round(it.transform[5] / 3); if (!rows.has(y)) rows.set(y, []); rows.get(y).push(it); });
+    text += [...rows].sort((a, b) => b[0] - a[0]).map(([, its]) => its.sort((a, b) => a.transform[4] - b.transform[4]).map(i => i.str).join(' ')).join('\n') + '\n';
+  }
+  if (text.replace(/\s/g, '').length > 40) return { text };
+  status.textContent = 'PDF scanné : conversion de la page en image…';
+  const page = await doc.getPage(1);
+  const vp = page.getViewport({ scale: 2.2 });
+  const c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+  await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+  return { image: await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9)) };
+}
+async function ocrImage(img, status) {
+  const T = await loadTesseract();
+  const worker = await T.createWorker('fra', 1, {
+    workerPath: TESS + 'worker.min.js',
+    corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
+    langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/fra@1.0.0/4.0.0_best_int',
+    logger: m => { if (m.status === 'recognizing text') status.textContent = `Lecture du ticket… ${Math.round(m.progress * 100)} %`; else if (/load|initiali/.test(m.status)) status.textContent = 'Chargement du lecteur (la 1re fois peut prendre quelques secondes)…'; }
+  });
+  const { data } = await worker.recognize(img);
+  await worker.terminate();
+  return data.text || '';
+}
 async function scanReceipt(file) {
   const status = $('#scan-status'), prev = $('#scan-preview');
   DEP.file = file;
-  prev.innerHTML = `<div class="justif"><img src="${URL.createObjectURL(file)}" alt="Ticket"><span>Ticket joint à la dépense</span></div>`;
-  status.textContent = 'Préparation du lecteur…';
+  const pdf = isPdf(file);
+  prev.innerHTML = pdf
+    ? `<div class="justif"><span class="pdf-ico">PDF</span><span>${esc(file.name || 'Facture')} — jointe à la dépense</span></div>`
+    : `<div class="justif"><img src="${URL.createObjectURL(file)}" alt="Ticket"><span>Ticket joint à la dépense</span></div>`;
+  status.textContent = pdf ? 'Lecture de la facture PDF…' : 'Préparation du lecteur…';
   try {
-    const T = await loadTesseract();
-    const worker = await T.createWorker('fra', 1, {
-      workerPath: TESS + 'worker.min.js',
-      corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1',
-      langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/fra@1.0.0/4.0.0_best_int',
-      logger: m => { if (m.status === 'recognizing text') status.textContent = `Lecture du ticket… ${Math.round(m.progress * 100)} %`; else if (/load|initiali/.test(m.status)) status.textContent = 'Chargement du lecteur (la 1re fois peut prendre quelques secondes)…'; }
-    });
-    const img = await compressImage(file, 2000);
-    const { data } = await worker.recognize(img);
-    await worker.terminate();
-    const r = parseReceipt(data.text || '');
+    let text;
+    if (pdf) { const r = await readPdf(file, status); text = r.text ?? await ocrImage(r.image, status); }
+    else text = await ocrImage(await compressImage(file, 2000), status);
+    const r = parseReceipt(text);
+
     const fm = $('#dep-form'); if (!fm) return;
     const set = (n, v) => { if (v != null && v !== '') fm.elements[n].value = v; };
     set('date_achat', r.date_achat);
@@ -1136,7 +1177,7 @@ function confirmBox(text, okLabel = 'Supprimer') {
 function openSettings() {
   const m = modal(`<h2>Paramètres</h2>
     <div class="card" style="overflow:hidden">
-      <label class="menu-item scan-item">${I.camera}<span><b>Scanner un ticket</b><small>Ajoute une dépense depuis une photo</small></span><input type="file" accept="image/*" hidden id="set-scan"></label>
+      <label class="menu-item scan-item">${I.camera}<span><b>Scanner un ticket</b><small>Photo ou facture PDF → nouvelle dépense</small></span><input type="file" accept="image/*,application/pdf,.pdf" hidden id="set-scan"></label>
       <button class="menu-item" data-m="pay">${I.euro} Paiement par QR code (IBAN)</button>
       <button class="menu-item" data-m="refresh">${I.refresh} Actualiser les données</button>
       <button class="menu-item" data-m="csv-c">${I.download} Exporter les commandes (Excel)</button>
