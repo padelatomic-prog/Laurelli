@@ -432,3 +432,23 @@ table.dt{border-collapse:collapse;width:100%;font-size:14px;min-width:560px}
 .bar-row>.b{grid-area:b}
 .bar-row>span:last-child{grid-area:v;text-align:right}
 .bars{gap:12px}
+
+/* ================= v5 : boutons brun clair #e3c9a8, en-tête beige ================= */
+:root{--btn:#e3c9a8;--btn-ink:#4a3726;--head:#efe4d2}
+.hero,.page-head{background:var(--head);color:var(--btn-ink)}
+.login{background:var(--head)}
+.icon-btn{background:rgba(255,255,255,.65);color:var(--btn-ink)}
+.btn.primary,.fab,.chip[aria-pressed=true],.filter-btn[aria-expanded=true],.step.cur,.vchip.on,.seg button[aria-pressed=true]{background:var(--btn);border-color:var(--btn);color:var(--btn-ink)}
+.btn.primary:active{background:#d6b994}
+.fab{box-shadow:0 8px 22px rgba(110,82,56,.28)}
+.kpi.big{background:var(--btn);color:var(--btn-ink)}
+.kpi.big .l,.kpi.big .s{color:rgba(74,55,38,.75)}
+.kpi.big .v{color:var(--btn-ink)}
+.nav a.on{color:var(--btn-ink)}
+.nav a.on::after{background:var(--btn)}
+.end-steps .step.cur,.stepper .step.cur{color:var(--btn-ink)}
+.scan-cta{display:grid;grid-template-columns:1.3fr 1fr;gap:10px;padding:0 16px 14px}
+.scan-cta .btn{padding:14px 10px}
+.menu-item.scan-item{cursor:pointer;background:var(--anis-3)}
+.menu-item.scan-item span{display:grid;gap:1px}
+.menu-item.scan-item small{font-weight:600;color:var(--ink-3);font-size:12.5px}

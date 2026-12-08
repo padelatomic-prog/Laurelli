@@ -67,7 +67,7 @@ const ILLUS = `<svg class="illus" viewBox="0 0 300 190" fill="none" stroke="#1f2
 
 const FLOURISH = `<svg class="flourish" viewBox="0 0 220 34" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 20c40-8 90-8 140 0 20 3 30 4 42 2"/><path d="M190 24c-6-6-12-12-6-16 4-3 8 1 8 5 0-4 4-8 8-5 6 4 0 10-10 16"/></svg>`;
 
-const WAVE = `<svg class="wave" viewBox="0 0 400 64" preserveAspectRatio="none" aria-hidden="true"><path d="M0 26C120 66 250 -4 400 22V64H0Z" fill="#e3c9a8"/><path d="M0 44C140 78 270 16 400 40V64H0Z" fill="#f6efe3"/></svg>`;
+const WAVE = `<svg class="wave" viewBox="0 0 400 64" preserveAspectRatio="none" aria-hidden="true"><path d="M0 26C120 66 250 -4 400 22V64H0Z" fill="#d9bf9c"/><path d="M0 44C140 78 270 16 400 40V64H0Z" fill="#f6efe3"/></svg>`;
 
 /* ============================ Constantes ============================ */
 const STATUTS = [
@@ -957,7 +957,7 @@ async function saveDepense(btn) {
 }
 
 /* -------- Scan de tickets (OCR dans le téléphone, rien n'est envoyé ailleurs) -------- */
-const DEP = { file: null };
+const DEP = { file: null, pending: null };
 const TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/';
 let _tess;
 function loadTesseract() {
@@ -1053,7 +1053,7 @@ function viewDashboard() {
   CHARTS.act = { type: 'activity', h: 240, months: mks.map(k => { const r = sales.filter(c => dateRef(c).startsWith(k)); return { label: D.year ? MOIS[Number(k.slice(5)) - 1] : `${MOIS[Number(k.slice(5)) - 1]} ${k.slice(2, 4)}`, q: r.reduce((s, c) => s + qte(c), 0), e: r.reduce((s, c) => s + montant(c), 0) }; }) };
   // Les achats du cercle « Moi » (pour moi, mes enfants…) ne comptent pas dans les classements de clientes
   const ext = sales.filter(c => norm(c.cercle) !== 'moi');
-  const byClientE = sumBy(ext, c => c.cliente, montant), byClientQ = sumBy(ext, c => c.cliente, qte);
+  const byClientE = sumBy(ext, c => c.cliente, montant), byClientQ = sumBy(ext, c => c.cliente, qte), byClientN = sumBy(ext, c => c.cliente, () => 1);
   const topCercle = sumBy(ext, c => c.cercle, qte);
   const byCercleQ = sumBy(sales, c => c.cercle, qte), byCercleE = new Map(sumBy(sales, c => c.cercle, montant));
   const byArtE = sumBy(sales, c => c.article, montant), byArtQ = sumBy(sales, c => c.article, qte);
@@ -1094,11 +1094,11 @@ function viewDashboard() {
   <div class="dash-h">${I.user}<span>Clientes</span></div>
   <div class="hero-kpis">
     ${hero('Meilleure cliente', byClientE[0]?.[0], eur(byClientE[0]?.[1] || 0))}
-    ${hero('Plus fidèle', byClientQ[0]?.[0], (byClientQ[0]?.[1] || 0) + ' articles')}
+    ${hero('Plus fidèle', byClientN[0]?.[0], (byClientN[0]?.[1] || 0) + ' commandes')}
     ${hero('Cercle principal', topCercle[0]?.[0], (topCercle[0]?.[1] || 0) + ' articles')}
   </div>
   <div class="card block" style="margin:12px 16px 0"><h3>Articles par cercle</h3>${byCercleQ.length ? barsList(byCercleQ, { color: 'var(--olive-600)', extra: k => eur(byCercleE.get(k) || 0) }) : '<p class="muted">Aucune vente.</p>'}</div>
-  <div class="card block" style="margin:12px 16px 0"><h3>Top clientes <small class="muted">(hors cercle « Moi »)</small></h3>${byClientE.length ? barsList(byClientE.slice(0, 8), { fmt: eur, extra: k => (byClientQ.find(x => x[0] === k)?.[1] || 0) + ' art.' }) : '<p class="muted">Aucune vente.</p>'}</div>
+  <div class="card block" style="margin:12px 16px 0"><h3>Top clientes <small class="muted">(hors cercle « Moi »)</small></h3>${byClientE.length ? barsList(byClientE.slice(0, 8), { fmt: eur, extra: k => (byClientN.find(x => x[0] === k)?.[1] || 0) + ' cmd · ' + (byClientQ.find(x => x[0] === k)?.[1] || 0) + ' art.' }) : '<p class="muted">Aucune vente.</p>'}</div>
 
   <div class="dash-h">${I.bag}<span>Produits</span></div>
   <div class="hero-kpis two">
@@ -1136,6 +1136,7 @@ function confirmBox(text, okLabel = 'Supprimer') {
 function openSettings() {
   const m = modal(`<h2>Paramètres</h2>
     <div class="card" style="overflow:hidden">
+      <label class="menu-item scan-item">${I.camera}<span><b>Scanner un ticket</b><small>Ajoute une dépense depuis une photo</small></span><input type="file" accept="image/*" hidden id="set-scan"></label>
       <button class="menu-item" data-m="pay">${I.euro} Paiement par QR code (IBAN)</button>
       <button class="menu-item" data-m="refresh">${I.refresh} Actualiser les données</button>
       <button class="menu-item" data-m="csv-c">${I.download} Exporter les commandes (Excel)</button>
@@ -1381,6 +1382,7 @@ function route() {
   if (p0 === 'commandes') renderCmdList();
   if (p0 === 'catalogue') renderCatList();
   if (p0 === 'article-edit') renderCostLines();
+  if (p0 === 'depense' && DEP.pending) { const f = DEP.pending; DEP.pending = null; scanReceipt(f); }
   if (p0 === 'nouvelle' || p0 === 'modifier' || p0 === 'dupliquer') { FORM.modelName = null; FORM._autoPrice = !FORM.editing; renderModelZone(); }
   drawCharts(app);
   hydratePhotos(app);
@@ -1463,6 +1465,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'f-month') { S.filter.month = t.value; if (t.value) S.filter.trim = ''; renderCmdList(); }
   if (t.id === 'f-cliente') { S.filter.cliente = t.value; renderCmdList(); }
   if (t.id === 'd-scan' && t.files[0]) scanReceipt(t.files[0]);
+  if (t.id === 'set-scan' && t.files[0]) { DEP.pending = t.files[0]; $('.modal-bg')?.remove(); go('#/depense/new'); }
   if (t.dataset.act === 'photo' && t.files[0]) {
     const id = Number(t.dataset.id), table = t.dataset.table;
     const row = (table === 'commandes' ? S.commandes : S.articles).find(x => x.id === id);
