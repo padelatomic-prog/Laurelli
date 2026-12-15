@@ -156,20 +156,24 @@ const S = {
   filter: { statut: 'toutes', q: '', year: '', trim: '', month: '', cliente: '', cercle: '' },
   showFilters: false,
   view: { cmd: store('view-cmd') || 'details', cat: store('view-cat') || 'details' },
-  fin: { year: THIS_YEAR, cat: '' },
+  fin: { year: THIS_YEAR, cat: '', tab: 'depenses', bonSt: '' },
+  bons: [], utilisations: [],
   dash: { year: THIS_YEAR, trim: '', termine: false, offert: false },
   catQ: '',
   params: {}
 };
 
 async function loadAll() {
-  const [c, a, d, p] = await Promise.all([
+  const [c, a, d, p, bo, bu] = await Promise.all([
     sb.from('commandes').select('*').order('created_at', { ascending: false }),
     sb.from('articles').select('*').order('nom').order('version', { nullsFirst: true }).order('taille', { nullsFirst: true }),
     sb.from('depenses').select('*').order('date_achat', { ascending: false }),
-    sb.from('parametres').select('*')
+    sb.from('parametres').select('*'),
+    sb.from('bons_achat').select('*').order('id', { ascending: false }),
+    sb.from('bon_utilisations').select('*').order('id')
   ]);
   for (const r of [c, a, d]) if (r.error) throw r.error;
+  S.bons = bo.data || []; S.utilisations = bu.data || [];
   S.params = Object.fromEntries((p.data || []).map(r => [r.cle, r.valeur]));
   S.commandes = c.data; S.articles = sortArticles(a.data); S.depenses = d.data; S.loaded = true;
 }
@@ -514,8 +518,10 @@ function viewCommande(id) {
       <div class="end-steps">
         ${FINAUX.map(k => `<button class="step ${c.statut === k ? 'cur' : ''}" data-act="set-status" data-v="${esc(k)}">${I[st(k).icon]} ${esc(st(k).short)}</button>`).join('')}
       </div>
-      ${!['Vendu', 'Offert'].includes(c.statut) && c.prix_vente != null ? `<button class="btn primary pay-btn" data-act="pay" data-id="${c.id}">${I.euro} Encaisser · QR virement ${eur(montant(c))}</button>` : ''}
+      ${!['Vendu', 'Offert'].includes(c.statut) && c.prix_vente != null && resteAPayer(c) > 0.004 ? `<button class="btn primary pay-btn" data-act="pay" data-id="${c.id}">${I.euro} Encaisser · QR virement ${eur(resteAPayer(c))}</button>` : ''}
     </div>
+
+    ${cmdBonBlock(c)}
 
     ${spe && !a ? `<div class="card block spe-cta"><h3>${I.book} Nouvelle création ?</h3><p style="margin:0 0 12px">Cette pièce n'est pas dans ton catalogue. Ajoute-la avec ses mesures et ses fournitures : le prix de revient se calcule tout seul.</p><a class="btn primary" href="#/article-edit/new?from=${c.id}">${I.plus} Ajouter au catalogue</a></div>` : ''}
 
@@ -871,10 +877,14 @@ function viewFinances() {
   const byCat = sumBy(deps, d => d.categorie || 'Autre', d => Number(d.prix_total) || 0);
   const shown = S.fin.cat ? deps.filter(d => (d.categorie || 'Autre') === S.fin.cat) : deps;
   const label = y ? `en ${y}` : 'depuis le début';
-  return `${pageHead('Finances', { right: settingsBtn })}
-  <div class="toolbar"><div class="chips" style="padding-top:0">
+  const head = `${pageHead('Finances', { right: settingsBtn })}
+  <div class="toolbar">
+    <div class="seg fin-seg" role="group"><button type="button" data-act="fin-tab" data-v="depenses" aria-pressed="${S.fin.tab !== 'bons'}">${I.cart} Dépenses</button><button type="button" data-act="fin-tab" data-v="bons" aria-pressed="${S.fin.tab === 'bons'}">${I.gift} Bons d'achat</button></div>
+    <div class="chips">
     ${years().map(yy => chip('fin-year', 'year', yy, yy, y === yy)).join('')}${chip('fin-year', 'year', '', 'Tout', !y)}
-  </div></div>
+  </div></div>`;
+  if (S.fin.tab === 'bons') return head + viewBons() + nav('finances');
+  return `${head}
   <div class="kpis">
     <div class="card kpi big"><div class="l">Résultat ${label}</div><div class="v">${eur(ventes - totDep)}</div><div class="s">Ventes ${eur(ventes)} − dépenses ${eur(totDep)}</div></div>
     <div class="card kpi"><div class="l">Ventes</div><div class="v">${eur(ventes)}</div><div class="s">statut « Vendu »</div></div>
@@ -1302,6 +1312,8 @@ function openSettings() {
       <button class="menu-item" data-m="csv-c">${I.download} Exporter les commandes (Excel)</button>
       <button class="menu-item" data-m="csv-d">${I.download} Exporter les dépenses (Excel)</button>
       <button class="menu-item" data-m="csv-a">${I.download} Exporter le catalogue (Excel)</button>
+      <button class="menu-item" data-m="csv-b">${I.download} Exporter les bons d'achat (Excel)</button>
+      <button class="menu-item" data-m="csv-u">${I.download} Exporter les utilisations de bons (Excel)</button>
       <button class="menu-item" data-m="logout">${I.logout} Se déconnecter</button>
     </div>
     <p class="hint" style="margin:14px 4px 0">Connectée : ${esc(S.session?.user?.email)}</p>`);
@@ -1310,7 +1322,9 @@ function openSettings() {
     const k = b.dataset.m;
     if (k === 'pay') openPaySettings();
     if (k === 'refresh') { await loadAll(); route(); toast('Données à jour'); }
-    if (k === 'csv-c') exportCsv('commandes', S.commandes, ['id', 'type', 'article', 'version', 'taille', 'quantite', 'nb_tissus', 'tissu1', 'tissu2', 'delai', 'statut', 'cliente', 'note', 'cercle', 'prix_vente', 'date_vente', 'created_at']);
+    if (k === 'csv-c') exportCsv('commandes', S.commandes.map(c => ({ ...c, prix_total: c.prix_vente != null ? r2(montant(c)) : null, paye_par_bon: payeParBon(c) || null, reste_a_payer: c.prix_vente != null ? resteAPayer(c) : null, bons_utilises: cmdUtils(c).map(u => bonById(u.bon_id)?.reference).join(' ') })), ['id', 'type', 'article', 'version', 'taille', 'quantite', 'nb_tissus', 'tissu1', 'tissu2', 'delai', 'statut', 'cliente', 'note', 'cercle', 'prix_vente', 'prix_total', 'paye_par_bon', 'reste_a_payer', 'bons_utilises', 'date_vente', 'created_at']);
+    if (k === 'csv-b') exportCsv('bons-achat', S.bons.map(b => ({ ...b, montant_utilise: bonUsed(b), solde: bonSolde(b), statut: BON_ST[bonStatut(b)].l })), ['reference', 'acheteur', 'beneficiaire', 'date_achat', 'date_validite', 'montant_initial', 'montant_utilise', 'solde', 'statut', 'note']);
+    if (k === 'csv-u') exportCsv('bons-utilisations', S.utilisations.map(u => { const c = S.commandes.find(x => x.id === u.commande_id); return { ...u, bon: bonById(u.bon_id)?.reference, commande: u.commande_num, article: c?.article || '(commande supprimée)', cliente: c?.cliente, etat: u.annule_le ? 'Annulée' : 'Active', annule_le: u.annule_le ? u.annule_le.slice(0, 10) : null }; }), ['bon', 'date_utilisation', 'commande', 'article', 'cliente', 'montant', 'etat', 'annule_le']);
     if (k === 'csv-d') exportCsv('depenses', S.depenses, ['date_achat', 'categorie', 'fournisseur', 'ref', 'article', 'quantite', 'prix_unitaire', 'prix_total']);
     if (k === 'csv-a') exportCsv('catalogue', S.articles, ART_FIELDS.map(f => f[0]));
     if (k === 'logout') { await sb.auth.signOut(); }
@@ -1421,7 +1435,7 @@ function openPaySettings(after) {
 async function openPayment(id) {
   const c = S.commandes.find(x => x.id === id); if (!c) return;
   if (!payCfg().iban) { openPaySettings(() => openPayment(id)); return; }
-  const others = S.commandes.filter(x => x.id !== id && c.cliente && x.cliente === c.cliente && !['Vendu', 'Offert'].includes(x.statut) && x.prix_vente != null);
+  const others = S.commandes.filter(x => x.id !== id && c.cliente && x.cliente === c.cliente && !['Vendu', 'Offert'].includes(x.statut) && x.prix_vente != null && resteAPayer(x) > 0.004);
   const sel = new Set([id]);
   const m = modal(`<div class="pay">
     <h2>Paiement${c.cliente ? ' · ' + esc(c.cliente) : ''}</h2>
@@ -1429,7 +1443,7 @@ async function openPayment(id) {
     <div class="pay-amount"><label for="pay-m">Montant</label><div class="amt"><input id="pay-m" inputmode="decimal"><span>€</span></div></div>
     <div class="pay-com" id="pay-com"></div>
     ${others.length ? `<div class="pay-others"><div class="flabel" style="margin-bottom:6px">Ajouter d'autres commandes de ${esc(c.cliente)}</div>
-      ${[c, ...others].map(o => `<label class="pay-line"><input type="checkbox" value="${o.id}" ${o.id === id ? 'checked' : ''}><span>${esc(o.article)}${o.taille ? ' ' + esc(o.taille) : ''}${qte(o) > 1 ? ' ×' + qte(o) : ''} <small class="muted">#${o.id} · ${esc(st(o.statut).short)}</small></span><b>${eur(montant(o))}</b></label>`).join('')}</div>` : ''}
+      ${[c, ...others].map(o => `<label class="pay-line"><input type="checkbox" value="${o.id}" ${o.id === id ? 'checked' : ''}><span>${esc(o.article)}${o.taille ? ' ' + esc(o.taille) : ''}${qte(o) > 1 ? ' ×' + qte(o) : ''} <small class="muted">#${o.id} · ${esc(st(o.statut).short)}${payeParBon(o) ? ' · bon −' + eur(payeParBon(o)) : ''}</small></span><b>${eur(resteAPayer(o))}</b></label>`).join('')}</div>` : ''}
     <div class="pay-help"><b>Comment payer :</b> ta cliente ouvre <b>l'app de sa banque</b> (KBC, Belfius, ING, BNP Paribas Fortis, Argenta…), choisit la fonction de scan de QR code de l'app et valide le virement.<br><span class="muted">L'appareil photo du téléphone ou l'app Bancontact Pay ne savent pas lire ce QR code : ils affichent « lien invalide ».</span></div>
     <div class="btn-row" style="margin-top:8px"><button class="btn ghost" data-r="copy-iban">${I.copy} Copier l'IBAN</button><button class="btn ghost" data-r="copy-com">${I.copy} Copier la com.</button></div>
     <div class="btn-row"><button class="btn ghost" data-r="close">Fermer</button><button class="btn primary" data-r="sold">${I.bag} Payé : marquer vendu</button></div>
@@ -1440,7 +1454,7 @@ async function openPayment(id) {
   const items = () => S.commandes.filter(x => sel.has(x.id));
   const texte = () => `${payCfg().prefixe ?? 'Laurelli Couture'} ${items().map(x => `#${x.id}`).join(' ')} ${items().length === 1 ? c.article : items().length + ' articles'}`.trim();
   async function refresh() {
-    if (!manual) amt.value = items().reduce((s, x) => s + montant(x), 0).toFixed(2).replace('.', ',');
+    if (!manual) amt.value = items().reduce((s, x) => s + resteAPayer(x), 0).toFixed(2).replace('.', ',');
     const val = num(amt.value) || 0;
     $('#pay-com', m).innerHTML = `<span>Communication</span><b>${esc(ascii(texte()))}</b><span>Bénéficiaire</span><b>${esc(payCfg().nom)} · ${esc(fmtIban(payCfg().iban))}</b>`;
     try { $('#qr-box', m).innerHTML = await qrSvg(epcPayload({ ...payCfg(), montant: val, texte: texte() })); }
@@ -1460,8 +1474,9 @@ async function openPayment(id) {
       b.disabled = true;
       const ids = [...sel]; const d = today();
       // Si le montant encaissé diffère (prix d'ami, réduction…), on enregistre le prix réellement payé
-      const paid = num(amt.value), base = items().reduce((t, x) => t + montant(x), 0);
-      const factor = paid != null && base > 0 && Math.abs(paid - base) > 0.004 ? paid / base : 1;
+      const paid = num(amt.value), base = items().reduce((t, x) => t + resteAPayer(x), 0);
+      const withBon = items().some(x => payeParBon(x) > 0);
+      const factor = !withBon && paid != null && base > 0 && Math.abs(paid - base) > 0.004 ? paid / base : 1;
       for (const x of items()) {
         const upd = { statut: 'Vendu', date_vente: x.date_vente || d };
         if (factor !== 1) upd.prix_vente = Math.round(Number(x.prix_vente) * factor * 100) / 100;
@@ -1476,6 +1491,214 @@ async function openPayment(id) {
   refresh();
 }
 
+/* ============================ Bons d'achat ============================ */
+// Le solde et le statut ne sont jamais stockés : ils sont recalculés à partir des utilisations non annulées.
+const BON_ST = {
+  actif: { l: 'Actif', cls: 'st-vendu' },
+  partiel: { l: 'Partiellement utilisé', cls: 'st-materiel' },
+  epuise: { l: 'Épuisé', cls: 'st-stock' },
+  expire: { l: 'Expiré', cls: 'st-nondispo' }
+};
+const r2 = v => Math.round((Number(v) || 0) * 100) / 100;
+const utilsActives = () => S.utilisations.filter(u => !u.annule_le);
+const bonUsed = b => r2(utilsActives().filter(u => u.bon_id === b.id).reduce((t, u) => t + Number(u.montant), 0));
+const bonSolde = b => r2(Number(b.montant_initial) - bonUsed(b));
+const bonExpire = b => b.date_validite && b.date_validite < today();
+function bonStatut(b) {
+  const s = bonSolde(b);
+  if (s <= 0.004) return 'epuise';
+  if (bonExpire(b)) return 'expire';
+  return bonUsed(b) > 0 ? 'partiel' : 'actif';
+}
+const bonBadge = b => { const k = bonStatut(b); return `<span class="badge ${BON_ST[k].cls}">${I.gift}${BON_ST[k].l}</span>`; };
+const cmdUtils = c => utilsActives().filter(u => u.commande_id === c.id);
+const payeParBon = c => r2(cmdUtils(c).reduce((t, u) => t + Number(u.montant), 0));
+const resteAPayer = c => r2(Math.max(0, montant(c) - payeParBon(c)));
+const bonById = id => S.bons.find(b => b.id === id);
+const bonsUtilisables = () => S.bons.filter(b => bonSolde(b) > 0.004 && !bonExpire(b));
+
+function viewBons() {
+  const f = S.fin.bonSt || '';
+  const list = S.bons.filter(b => !f || bonStatut(b) === f);
+  const circulation = S.bons.filter(b => !bonExpire(b)).reduce((t, b) => t + Math.max(0, bonSolde(b)), 0);
+  const y = S.fin.year;
+  const vendusPeriode = S.bons.filter(b => !y || (b.date_achat || '').startsWith(y));
+  const counts = Object.fromEntries(Object.keys(BON_ST).map(k => [k, S.bons.filter(b => bonStatut(b) === k).length]));
+  return `
+  <div class="kpis">
+    <div class="card kpi big"><div class="l">Solde des bons en circulation</div><div class="v">${eur(circulation)}</div><div class="s">Marchandise encore due aux bénéficiaires (bons non expirés)</div></div>
+    <div class="card kpi"><div class="l">Bons vendus ${y ? 'en ' + y : ''}</div><div class="v">${eur(vendusPeriode.reduce((t, b) => t + Number(b.montant_initial), 0))}</div><div class="s">${vendusPeriode.length} bon${vendusPeriode.length > 1 ? 's' : ''} · encaissé</div></div>
+    <div class="card kpi"><div class="l">Déjà utilisés</div><div class="v">${eur(S.bons.reduce((t, b) => t + bonUsed(b), 0))}</div><div class="s">dans des commandes</div></div>
+  </div>
+  <p class="hint pad-x" style="margin-top:10px">Un bon vendu n'est pas compté comme une vente : c'est la commande payée avec le bon qui compte, une seule fois, pour son prix total.</p>
+  <div class="chips pad-x">${chip('bon-st', 'st', '', 'Tous', !f, S.bons.length)}${Object.entries(BON_ST).map(([k, v]) => chip('bon-st', 'st', k, v.l, f === k, counts[k])).join('')}</div>
+  ${list.length ? `<div class="list grid2" style="margin-top:10px">${list.map(b => `
+    <a class="card bon-card" href="#/bon/${b.id}">
+      <div class="bon-ref">${esc(b.reference)}</div>
+      <div class="main">
+        <div class="title">${esc(b.beneficiaire || '—')}</div>
+        <div class="meta">Offert par ${esc(b.acheteur || '—')} · ${fdate(b.date_achat)}</div>
+        <div class="foot">${bonBadge(b)}<span class="muted small">jusqu'au ${fdate(b.date_validite)}</span></div>
+      </div>
+      <div class="bon-solde"><b>${eur(bonSolde(b))}</b><small>sur ${eur(b.montant_initial)}</small></div>
+    </a>`).join('')}</div>` : `<div class="empty">${I.gift}${S.bons.length ? 'Aucun bon avec ce statut.' : 'Aucun bon d\'achat pour l\'instant.'}</div>`}
+  <div class="spacer"></div><div class="spacer"></div>
+  <a class="fab" href="#/bon-edit/new" aria-label="Nouveau bon d'achat">${I.plus}</a>`;
+}
+
+function viewBon(id) {
+  const b = bonById(Number(id));
+  if (!b) return `${pageHead('Bon d\'achat', { back: true })}<div class="empty">Bon introuvable.</div>${nav('finances')}`;
+  const hist = S.utilisations.filter(u => u.bon_id === b.id).sort((a, c) => (c.date_utilisation || '').localeCompare(a.date_utilisation || '') || c.id - a.id);
+  const used = bonUsed(b), solde = bonSolde(b);
+  return `${pageHead(b.reference, { back: true, right: `<a class="icon-btn" href="#/bon-edit/${b.id}" aria-label="Modifier">${I.edit}</a>` })}
+  <div class="form">
+    <div class="card detail-card bon-detail">
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">
+        <div><div class="sub" style="margin:0">Bon d'achat pour</div><h1>${esc(b.beneficiaire || '—')}</h1><div class="sub">Offert par ${esc(b.acheteur || '—')}</div></div>
+        ${bonBadge(b)}
+      </div>
+      <div class="trio">
+        <div><span>Montant</span><b>${eur(b.montant_initial)}</b></div>
+        <div><span>Utilisé</span><b>${eur(used)}</b></div>
+        <div><span>Solde</span><b class="ok">${eur(solde)}</b></div>
+      </div>
+      <div class="progress" style="margin-top:12px"><i style="width:${Math.min(100, used / Number(b.montant_initial) * 100)}%"></i></div>
+      <dl class="kv" style="margin-top:14px">
+        <dt>Acheté le</dt><dd>${fdate(b.date_achat)}</dd>
+        <dt>Valable jusqu'au</dt><dd>${fdate(b.date_validite)}${bonExpire(b) ? ' <span class="tag">expiré</span>' : ''}</dd>
+        ${b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ''}
+      </dl>
+    </div>
+    <div class="card block" style="margin:0">
+      <h3>${I.clipboard} Historique des utilisations</h3>
+      ${hist.length ? `<div class="hist">${hist.map(u => {
+        const c = u.commande_id && S.commandes.find(x => x.id === u.commande_id);
+        return `<div class="hist-row ${u.annule_le ? 'annule' : ''}">
+          <div><b>${fdate(u.date_utilisation)}</b> · ${c ? `<a class="ulink" href="#/commande/${c.id}">Commande #${u.commande_num} · ${esc(c.article)}</a>` : `Commande #${u.commande_num} <span class="muted">(supprimée)</span>`}
+          ${u.annule_le ? `<div class="muted small">Annulée le ${fdate(u.annule_le.slice(0, 10))}</div>` : ''}</div>
+          <b class="nw">${u.annule_le ? '<s>' + eur(u.montant) + '</s>' : '− ' + eur(u.montant)}</b></div>`;
+      }).join('')}</div>` : '<p class="muted" style="margin:0">Ce bon n\'a pas encore été utilisé.</p>'}
+    </div>
+    ${!S.utilisations.some(u => u.bon_id === b.id) ? `<button class="btn danger" data-act="del-bon" data-id="${b.id}">${I.trash} Supprimer ce bon</button>` : '<p class="hint" style="margin:0">Un bon déjà utilisé ne peut pas être supprimé : son historique doit rester. Annule ses utilisations si besoin.</p>'}
+  </div>
+  ${nav('finances')}`;
+}
+
+function viewBonEdit(id) {
+  const b = id === 'new' ? { date_achat: today() } : bonById(Number(id)) || {};
+  const clients = uniq(S.commandes.map(c => c.cliente).concat(S.bons.flatMap(x => [x.acheteur, x.beneficiaire])));
+  const oneYear = d => { const x = new Date(d + 'T12:00:00'); x.setFullYear(x.getFullYear() + 1); return x.toLocaleDateString('sv-SE'); };
+  return `${pageHead(b.id ? 'Modifier ' + b.reference : 'Nouveau bon d\'achat', { back: true })}
+  <form class="form" id="bon-form" data-id="${b.id || ''}" autocomplete="off">
+    <div class="card fieldset">
+      ${b.id ? '' : '<div class="hint">La référence (BA-001, BA-002…) est créée automatiquement à l\'enregistrement.</div>'}
+      <div class="row2">
+        <div class="field"><label for="b-ach">Acheteur</label><input id="b-ach" name="acheteur" list="dl-cl" value="${esc(b.acheteur)}" placeholder="Qui l'achète"></div>
+        <div class="field"><label for="b-ben">Bénéficiaire</label><input id="b-ben" name="beneficiaire" list="dl-cl" value="${esc(b.beneficiaire)}" placeholder="Qui va l'utiliser"></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label for="b-date">Date d'achat</label><input id="b-date" type="date" name="date_achat" value="${esc(b.date_achat)}"></div>
+        <div class="field"><label for="b-val">Valable jusqu'au</label><input id="b-val" type="date" name="date_validite" value="${esc(b.date_validite || oneYear(b.date_achat))}"></div>
+      </div>
+      <div class="field"><label for="b-mt">Montant du bon (€)</label><input id="b-mt" name="montant_initial" inputmode="decimal" value="${esc(b.montant_initial ?? '')}" placeholder="Ex. 50"></div>
+      ${b.id && bonUsed(b) > 0 ? `<div class="hint">Déjà utilisé : ${eur(bonUsed(b))}. Le montant ne peut pas descendre en dessous.</div>` : ''}
+      <div class="field"><label for="b-note">Note</label><textarea id="b-note" name="note" style="min-height:60px" placeholder="Occasion, message…">${esc(b.note)}</textarea></div>
+    </div>
+    <datalist id="dl-cl">${clients.map(v => `<option value="${esc(v)}">`).join('')}</datalist>
+  </form>
+  <div class="sticky-save"><button class="btn primary" style="width:100%" data-act="save-bon">Enregistrer</button></div>
+  ${nav('finances')}`;
+}
+async function saveBon(btn) {
+  const fm = $('#bon-form'); const id = fm.dataset.id ? Number(fm.dataset.id) : null; const g = n => fm.elements[n].value.trim();
+  const d = { acheteur: g('acheteur') || null, beneficiaire: g('beneficiaire') || null, date_achat: g('date_achat') || today(), date_validite: g('date_validite') || null, montant_initial: num(g('montant_initial')), note: g('note') || null };
+  if (!d.montant_initial || d.montant_initial <= 0) { toast('Indique le montant du bon'); return; }
+  if (!d.beneficiaire && !d.acheteur) { toast('Indique au moins l\'acheteur ou le bénéficiaire'); return; }
+  btn.disabled = true;
+  const { data, error } = id ? await sb.from('bons_achat').update(d).eq('id', id).select().single() : await sb.from('bons_achat').insert(d).select().single();
+  if (error) { toast(error.message); btn.disabled = false; return; }
+  if (id) Object.assign(bonById(id), data); else S.bons.unshift(data);
+  toast(id ? 'Bon modifié' : `Bon ${data.reference} créé`); go(`#/bon/${data.id}`, true);
+}
+
+// Bloc « Paiement » dans la fiche commande
+function cmdBonBlock(c) {
+  if (c.prix_vente == null) return '';
+  const us = cmdUtils(c), total = montant(c), paid = payeParBon(c), reste = resteAPayer(c);
+  const canUse = reste > 0.004 && bonsUtilisables().some(b => !us.some(u => u.bon_id === b.id));
+  if (!us.length && !canUse) return '';
+  return `<div class="card block">
+    <h3>${I.gift} Bon d'achat</h3>
+    ${us.length ? `<div class="hist">${us.map(u => { const b = bonById(u.bon_id); return `<div class="hist-row">
+      <div><a class="ulink" href="#/bon/${b.id}"><b>${esc(b.reference)}</b></a> · ${esc(b.beneficiaire || '')}<div class="muted small">${fdate(u.date_utilisation)}</div></div>
+      <div class="hist-act"><b class="nw">− ${eur(u.montant)}</b><button class="link-btn small" data-act="bon-edit-util" data-id="${u.id}">Modifier</button><button class="link-btn small danger-l" data-act="bon-cancel-util" data-id="${u.id}">Annuler</button></div></div>`; }).join('')}</div>` : ''}
+    <dl class="kv pay-split" style="margin-top:${us.length ? 12 : 0}px">
+      <dt>Prix total</dt><dd>${eur(total)}</dd>
+      <dt>Payé par bon</dt><dd>${eur(paid)}</dd>
+      <dt>Reste à payer</dt><dd><b>${eur(reste)}</b></dd>
+    </dl>
+    ${canUse ? `<button class="btn soft" style="width:100%;margin-top:12px" data-act="bon-use" data-id="${c.id}">${I.gift} Utiliser un bon d'achat</button>` : ''}
+  </div>`;
+}
+
+// Fenêtre : utiliser (ou modifier) un bon sur une commande
+function openBonUse(cmdId, utilId) {
+  const c = S.commandes.find(x => x.id === cmdId); if (!c) return;
+  const edit = utilId ? S.utilisations.find(u => u.id === utilId) : null;
+  const used = cmdUtils(c).filter(u => !edit || u.id !== edit.id);
+  const choices = edit ? [bonById(edit.bon_id)] : bonsUtilisables().filter(b => !used.some(u => u.bon_id === b.id));
+  if (!choices.length) { toast('Aucun bon disponible'); return; }
+  const resteHors = r2(montant(c) - used.reduce((t, u) => t + Number(u.montant), 0)); // reste à payer sans cette utilisation
+  const dispo = b => r2(bonSolde(b) + (edit && edit.bon_id === b.id ? Number(edit.montant) : 0));
+  const maxFor = b => r2(Math.min(dispo(b), resteHors));
+  let cur = choices[0];
+  const m = modal(`<h2>${edit ? 'Modifier l\'utilisation' : 'Utiliser un bon d\'achat'}</h2>
+    <p class="muted" style="margin-top:-4px">Commande #${c.id} · ${esc(c.article)} · ${eur(montant(c))}</p>
+    <div class="field"><label>Bon</label>
+      <div class="bon-pick">${choices.map((b, i) => `<label class="pay-line"><input type="radio" name="bon" value="${b.id}" ${i === 0 ? 'checked' : ''} ${edit ? 'disabled' : ''}><span><b>${esc(b.reference)}</b> · ${esc(b.beneficiaire || b.acheteur || '')}<small class="muted" style="display:block">valable jusqu'au ${fdate(b.date_validite)}</small></span><b>${eur(dispo(b))}</b></label>`).join('')}</div>
+    </div>
+    <div class="pay-amount"><label for="bu-m">Montant à déduire</label><div class="amt"><input id="bu-m" inputmode="decimal"><span>€</span></div></div>
+    <div class="hint" id="bu-max"></div>
+    <dl class="kv pay-split" id="bu-calc" style="margin:12px 0"></dl>
+    <div id="bu-err"></div>
+    <div class="btn-row"><button class="btn ghost" data-r="close">Annuler</button><button class="btn primary" data-r="ok">${edit ? 'Enregistrer' : 'Confirmer'}</button></div>`);
+  const inp = $('#bu-m', m);
+  const calc = () => {
+    const v = num(inp.value) || 0, mx = maxFor(cur);
+    $('#bu-max', m).textContent = `Maximum : ${eur(mx)} (solde du bon ${eur(dispo(cur))}, reste à payer ${eur(resteHors)})`;
+    $('#bu-calc', m).innerHTML = `<dt>Prix total</dt><dd>${eur(montant(c))}</dd><dt>Payé par bon</dt><dd>${eur(montant(c) - resteHors + v)}</dd><dt>Reste à payer</dt><dd><b>${eur(Math.max(0, resteHors - v))}</b></dd>`;
+    $('#bu-err', m).innerHTML = v > mx + 0.004 ? '<div class="msg-err">Le montant dépasse le maximum autorisé.</div>' : '';
+  };
+  inp.value = String(edit ? Number(edit.montant) : maxFor(cur)).replace('.', ',');
+  calc();
+  inp.addEventListener('input', calc);
+  m.addEventListener('change', e => { if (e.target.name === 'bon') { cur = bonById(Number(e.target.value)); inp.value = String(maxFor(cur)).replace('.', ','); calc(); } });
+  m.addEventListener('click', async e => {
+    const b = e.target.closest('[data-r]'); if (!b) return;
+    if (b.dataset.r === 'close') { m.remove(); return; }
+    const v = r2(num(inp.value));
+    if (!v || v <= 0) { $('#bu-err', m).innerHTML = '<div class="msg-err">Indique un montant.</div>'; return; }
+    if (v > maxFor(cur) + 0.004) { calc(); return; }
+    b.disabled = true;
+    const q = edit
+      ? sb.from('bon_utilisations').update({ montant: v }).eq('id', edit.id).select().single()
+      : sb.from('bon_utilisations').insert({ bon_id: cur.id, commande_id: c.id, commande_num: c.id, montant: v, date_utilisation: today() }).select().single();
+    const { data, error } = await q;
+    if (error) { $('#bu-err', m).innerHTML = `<div class="msg-err">${esc(error.message)}</div>`; b.disabled = false; return; }
+    if (edit) Object.assign(edit, data); else S.utilisations.push(data);
+    m.remove(); toast(edit ? 'Utilisation modifiée' : `${eur(v)} déduits du bon ${cur.reference}`); route();
+  });
+}
+async function cancelBonUse(utilId) {
+  const u = S.utilisations.find(x => x.id === utilId); if (!u) return;
+  const b = bonById(u.bon_id);
+  if (!await confirmBox(`Annuler l'utilisation de ${eur(u.montant)} du bon ${b.reference} ?`, 'Annuler l\'utilisation')) return;
+  const { data, error } = await sb.from('bon_utilisations').update({ annule_le: new Date().toISOString() }).eq('id', u.id).select().single();
+  if (error) { toast(error.message); return; }
+  Object.assign(u, data); toast(`Solde du bon ${b.reference} rétabli`); route();
+}
+
 /* ============================ Navigation (retour fiable) ============================ */
 const NAV = { stack: [] };
 function parentOf(h) {
@@ -1486,6 +1709,8 @@ function parentOf(h) {
     case 'article': return '#/catalogue';
     case 'article-edit': return p1 === 'new' ? '#/catalogue' : `#/article/${p1}`;
     case 'depense': return '#/finances';
+    case 'bon': return '#/finances';
+    case 'bon-edit': return p1 === 'new' ? '#/finances' : `#/bon/${p1}`;
     default: return '#/';
   }
 }
@@ -1535,6 +1760,8 @@ function route() {
     case 'finances': html = viewFinances(); break;
     case 'depense': html = viewDepense(p1); break;
     case 'dashboard': html = viewDashboard(); break;
+    case 'bon': S.fin.tab = 'bons'; html = viewBon(p1); break;
+    case 'bon-edit': S.fin.tab = 'bons'; html = viewBonEdit(p1); break;
     default: html = viewHome();
   }
   app.innerHTML = html;
@@ -1602,13 +1829,28 @@ document.addEventListener('click', async e => {
     }
     case 'dup': location.hash = `#/dupliquer/${t.dataset.id}`; break;
     case 'pay': openPayment(Number(t.dataset.id)); break;
+    case 'fin-tab': S.fin.tab = t.dataset.v; route(); break;
+    case 'bon-st': S.fin.bonSt = t.dataset.v; route(); break;
+    case 'save-bon': saveBon(t); break;
+    case 'bon-use': openBonUse(Number(t.dataset.id)); break;
+    case 'bon-edit-util': { const u = S.utilisations.find(x => x.id === Number(t.dataset.id)); if (u) openBonUse(u.commande_id, u.id); break; }
+    case 'bon-cancel-util': cancelBonUse(Number(t.dataset.id)); break;
+    case 'del-bon': {
+      const id = Number(t.dataset.id); const b = bonById(id);
+      if (!await confirmBox(`Supprimer le bon ${b.reference} ?`)) return;
+      const { error } = await sb.from('bons_achat').delete().eq('id', id); if (error) return toast(error.message);
+      S.bons = S.bons.filter(x => x.id !== id); toast('Bon supprimé'); go('#/finances', true); break;
+    }
     case 'open-photo': { await signedUrls([t.dataset.path]); const u = photoUrl(t.dataset.path); if (u) window.open(u, '_blank'); break; }
     case 'del-order': {
-      const id = Number(t.dataset.id); if (!await confirmBox(`Supprimer la commande #${id} ?`)) return;
-      const c = S.commandes.find(x => x.id === id);
+      const id = Number(t.dataset.id); const c = S.commandes.find(x => x.id === id);
+      const pb = c ? payeParBon(c) : 0;
+      if (!await confirmBox(`Supprimer la commande #${id} ?${pb ? ` Les ${eur(pb)} payés par bon d'achat seront rendus au bon.` : ''}`)) return;
       const { error } = await sb.from('commandes').delete().eq('id', id); if (error) return toast('Erreur : ' + error.message);
       if (c?.photo_path) sb.storage.from('photos').remove([c.photo_path]);
-      S.commandes = S.commandes.filter(x => x.id !== id); toast('Commande supprimée'); go('#/commandes', true); break;
+      S.commandes = S.commandes.filter(x => x.id !== id);
+      if (pb) { const { data } = await sb.from('bon_utilisations').select('*').order('id'); if (data) S.utilisations = data; }
+      toast('Commande supprimée'); go('#/commandes', true); break;
     }
     case 'del-article': {
       const id = Number(t.dataset.id); if (!await confirmBox('Supprimer ce modèle du catalogue ?')) return;

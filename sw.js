@@ -1,4 +1,4 @@
-const VERSION = 'laurelli-v9';
+const VERSION = 'laurelli-v10';
 const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/favicon.png'];
 
