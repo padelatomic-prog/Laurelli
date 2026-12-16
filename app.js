@@ -136,6 +136,7 @@ Object.assign(I, {
 const CATS = [['Tissus', '#6b7f48'], ['Mercerie', '#d1a23e'], ['Matériel', '#4a73b5'], ['Marketing', '#a98bc4'], ['Comptable', '#7a5536'], ['Investissement', '#c26a45'], ['Frais de port', '#8fa3a8'], ['Autre', '#bfc3b8']];
 const catColor = k => (CATS.find(c => c[0] === k) || CATS[CATS.length - 1])[1];
 const SALES_COLOR = '#9fd45e';
+const BON_COLOR = '#e3c9a8';
 const MOIS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 const MOIS_LONG = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const THIS_YEAR = today().slice(0, 4);
@@ -328,7 +329,11 @@ function chartFinance({ months }, W, H) {
   for (let i = 0; i <= 4; i++) { const v = max * i / 4, yy = y(v); s += `<line x1="${pl}" x2="${W - pr}" y1="${yy}" y2="${yy}" stroke="#e6e9df"/><text x="${pl - 6}" y="${yy + 4}" text-anchor="end" fill="#848b7c">${fmtK(v)}</text>`; }
   months.forEach((m, i) => {
     const cx = pl + gw * i + gw / 2;
-    if (m.ventes > 0) { const yy = y(m.ventes); s += `<rect x="${cx - bw - 1.5}" y="${yy}" width="${bw}" height="${H - pb - yy}" rx="3" fill="${SALES_COLOR}"><title>Ventes ${m.label} : ${eur(m.ventes)}</title></rect>`; }
+    if (m.ventes > 0) {
+      const va = m.ventesArt ?? m.ventes, vb = m.ventesBons || 0;
+      if (va > 0) { const yy = y(va); s += `<rect x="${cx - bw - 1.5}" y="${yy}" width="${bw}" height="${H - pb - yy}" fill="${SALES_COLOR}"><title>Ventes d'articles ${m.label} : ${eur(va)}</title></rect>`; }
+      if (vb > 0) { const y1 = y(va + vb), y0 = y(va); s += `<rect x="${cx - bw - 1.5}" y="${y1}" width="${bw}" height="${Math.max(1, y0 - y1)}" fill="${BON_COLOR}"><title>Bons d'achat vendus ${m.label} : ${eur(vb)}</title></rect>`; }
+    }
     let acc = 0;
     m.dep.forEach(([cat, v]) => { if (v <= 0) return; const y1 = y(acc + v), y0 = y(acc); s += `<rect x="${cx + 1.5}" y="${y1}" width="${bw}" height="${Math.max(1, y0 - y1)}" fill="${catColor(cat)}"><title>${esc(cat)} ${m.label} : ${eur(v)}</title></rect>`; acc += v; });
     if (gw > 26 || i % 2 === 0) s += `<text x="${cx}" y="${H - 8}" text-anchor="middle" fill="#4b5443" font-weight="700">${esc(m.label)}</text>`;
@@ -532,8 +537,8 @@ function viewCommande(id) {
         <dt>Tissu 1</dt><dd>${esc(c.tissu1 || '—')}</dd>
         ${c.tissu2 ? `<dt>Tissu 2</dt><dd>${esc(c.tissu2)}</dd>` : ''}
         <dt>Quantité</dt><dd>${qte(c)}</dd>
-        <dt>Prix</dt><dd>${eur(c.prix_vente)}${c.quantite > 1 && total != null ? ` <span class="muted">· total ${eur(total)}</span>` : ''}</dd>
-        ${cost != null ? `<dt>Coût matière</dt><dd>${eur(cost * qte(c))}${total != null ? ` <span class="muted">· marge ${eur(total - cost * qte(c))}</span>` : ''}</dd>` : ''}
+        <dt>Prix payé</dt><dd>${eur(c.prix_vente)}${c.quantite > 1 && total != null ? ` <span class="muted">· total ${eur(total)}</span>` : ''}${payeParBon(c) ? ` <span class="muted">· + ${eur(payeParBon(c))} par bon (article ${eur(prixArticle(c))})</span>` : ''}</dd>
+        ${cost != null ? `<dt>Coût matière</dt><dd>${eur(cost * qte(c))}${total != null ? ` <span class="muted">· marge ${eur(prixArticle(c) - cost * qte(c))}</span>` : ''}</dd>` : ''}
         ${c.delai ? `<dt>Délai</dt><dd>${fdate(c.delai)}</dd>` : ''}
         ${c.date_vente ? `<dt>${c.statut === 'Offert' ? 'Offert le' : 'Vendu le'}</dt><dd>${fdate(c.date_vente)}</dd>` : ''}
         <dt>Créée le</dt><dd>${fdate(c.created_at.slice(0, 10))}</dd>
@@ -854,20 +859,25 @@ function finMonths(year) {
   const keys = [];
   if (year) for (let m = 1; m <= 12; m++) keys.push(`${year}-${String(m).padStart(2, '0')}`);
   else {
-    const all = [...S.commandes.filter(c => c.statut === 'Vendu').map(c => dateRef(c)), ...S.depenses.map(d => d.date_achat)].filter(Boolean).sort();
+    const all = [...S.commandes.filter(c => c.statut === 'Vendu').map(c => dateRef(c)), ...S.depenses.map(d => d.date_achat), ...S.bons.map(b => b.date_achat)].filter(Boolean).sort();
     if (all.length) { let [y, m] = all[0].slice(0, 7).split('-').map(Number); const [ey, em] = all[all.length - 1].slice(0, 7).split('-').map(Number); while (y < ey || (y === ey && m <= em)) { keys.push(`${y}-${String(m).padStart(2, '0')}`); m++; if (m > 12) { m = 1; y++; } } }
   }
   return keys.map(k => {
-    const ventes = S.commandes.filter(c => c.statut === 'Vendu' && dateRef(c).startsWith(k)).reduce((s, c) => s + montant(c), 0);
+    const ventesArt = S.commandes.filter(c => c.statut === 'Vendu' && dateRef(c).startsWith(k)).reduce((s, c) => s + montant(c), 0);
+    const ventesBons = S.bons.filter(b => (b.date_achat || '').startsWith(k)).reduce((s, b) => s + Number(b.montant_initial), 0);
+    const ventes = ventesArt + ventesBons;
     const deps = S.depenses.filter(d => (d.date_achat || '').startsWith(k));
     const dep = CATS.map(([cat]) => [cat, deps.filter(d => (d.categorie || 'Autre') === cat).reduce((s, d) => s + (Number(d.prix_total) || 0), 0)]);
-    return { key: k, label: year ? MOIS[Number(k.slice(5)) - 1] : `${MOIS[Number(k.slice(5)) - 1]} ${k.slice(2, 4)}`, ventes, dep, depTotal: dep.reduce((s, x) => s + x[1], 0) };
+    return { key: k, label: year ? MOIS[Number(k.slice(5)) - 1] : `${MOIS[Number(k.slice(5)) - 1]} ${k.slice(2, 4)}`, ventes, ventesArt, ventesBons, dep, depTotal: dep.reduce((s, x) => s + x[1], 0) };
   });
 }
 function viewFinances() {
   const y = S.fin.year;
   const vendues = S.commandes.filter(c => c.statut === 'Vendu' && inPeriod(dateRef(c), { year: y }));
-  const ventes = vendues.reduce((s, c) => s + montant(c), 0);
+  const ventesArt = vendues.reduce((s, c) => s + montant(c), 0);
+  const bonsPer = S.bons.filter(b => !y || (b.date_achat || '').startsWith(y));
+  const ventesBons = bonsPer.reduce((s, b) => s + Number(b.montant_initial), 0);
+  const ventes = ventesArt + ventesBons;
   const deps = S.depenses.filter(d => !y || (d.date_achat || '').startsWith(y));
   const totDep = deps.reduce((s, d) => s + (Number(d.prix_total) || 0), 0);
   const cout = vendues.reduce((s, c) => s + (coutUnit(c) || 0) * qte(c), 0);
@@ -887,13 +897,13 @@ function viewFinances() {
   return `${head}
   <div class="kpis">
     <div class="card kpi big"><div class="l">Résultat ${label}</div><div class="v">${eur(ventes - totDep)}</div><div class="s">Ventes ${eur(ventes)} − dépenses ${eur(totDep)}</div></div>
-    <div class="card kpi"><div class="l">Ventes</div><div class="v">${eur(ventes)}</div><div class="s">statut « Vendu »</div></div>
+    <div class="card kpi"><div class="l">Ventes</div><div class="v">${eur(ventes)}</div><div class="s">articles ${eur(ventesArt)}${ventesBons ? ` + bons ${eur(ventesBons)}` : ''}</div></div>
     <div class="card kpi"><div class="l">Dépenses</div><div class="v">${eur(totDep)}</div><div class="s">${deps.length} achat${deps.length > 1 ? 's' : ''}</div></div>
   </div>
   <div class="section-title">${I.chart}<span>Ventes et dépenses par mois</span></div>
   <div class="card block chart-card" style="margin:0 16px">
     <div class="fig" data-chart="fin" style="height:250px"></div>
-    ${legend([['Ventes', SALES_COLOR], ...usedCats])}
+    ${legend([['Ventes d\'articles', SALES_COLOR], ...(ventesBons ? [['Bons d\'achat vendus', BON_COLOR]] : []), ...usedCats])}
   </div>
   ${byCat.length ? `<div class="section-title">${I.cart}<span>Dépenses par catégorie</span></div>
   <div class="card block" style="margin:0 16px">${barsList(byCat, { fmt: eur })}<p class="hint" style="margin:12px 0 0">Coût matière estimé des pièces vendues (d'après les fiches modèles) : <b>${eur(cout)}</b></p></div>` : ''}
@@ -1206,7 +1216,9 @@ function viewDashboard() {
   const D = S.dash;
   const statuts = ['Vendu', ...(D.termine ? ['Terminé'] : []), ...(D.offert ? ['Offert'] : [])];
   const sales = S.commandes.filter(c => statuts.includes(c.statut) && inPeriod(dateRef(c), D));
-  const ca = sales.reduce((s, c) => s + montant(c), 0);
+  const caArt = sales.reduce((s, c) => s + montant(c), 0);
+  const caBons = S.bons.filter(b => inPeriod(b.date_achat, D)).reduce((s, b) => s + Number(b.montant_initial), 0);
+  const ca = caArt + caBons;
   const nb = sales.reduce((s, c) => s + qte(c), 0);
   const paniers = new Set(sales.map(c => (c.cliente || '?') + '|' + dateRef(c))).size;
   const clients = new Set(sales.map(c => c.cliente).filter(Boolean)).size;
@@ -1238,7 +1250,7 @@ function viewDashboard() {
   const qOf = new Map(byArtQ);
   // Rentabilité unitaire moyenne (prix − coût matière) par article
   const margins = new Map();
-  sales.forEach(c => { const cu = coutUnit(c); if (cu == null || c.prix_vente == null) return; const m = margins.get(c.article) || { s: 0, n: 0 }; m.s += (Number(c.prix_vente) - cu) * qte(c); m.n += qte(c); margins.set(c.article, m); });
+  sales.forEach(c => { const cu = coutUnit(c); if (cu == null || c.prix_vente == null) return; const m = margins.get(c.article) || { s: 0, n: 0 }; m.s += prixArticle(c) - cu * qte(c); m.n += qte(c); margins.set(c.article, m); });
   const bestMargin = [...margins].map(([k, m]) => [k, m.s / m.n, m.s]).sort((a, b) => b[1] - a[1])[0];
   const kpi = (l, v, s = '') => `<div class="card kpi"><div class="l">${l}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
   const hero = (l, name, v) => `<div class="card hero-kpi"><div class="l">${l}</div><div class="name">${esc(name || '—')}</div><div class="v">${v}</div></div>`;
@@ -1252,8 +1264,8 @@ function viewDashboard() {
 
   <div class="dash-h">${I.chart}<span>Activité</span><small>${esc(periodLabel)}</small></div>
   <div class="kpis five">
-    <div class="card kpi big"><div class="l">Entrées</div><div class="v">${eur(ca)}</div><div class="s">Résultat après dépenses : <b>${eur(ca - dep)}</b> (dépenses ${eur(dep)})</div></div>
-    ${kpi('Articles vendus', nb)}${kpi('Panier moyen', eur(paniers ? ca / paniers : 0), `${paniers} achat${paniers > 1 ? 's' : ''}`)}${kpi('Clientes', clients)}
+    <div class="card kpi big"><div class="l">Entrées</div><div class="v">${eur(ca)}</div><div class="s">${caBons ? `Articles ${eur(caArt)} + bons d'achat ${eur(caBons)} · ` : ''}Résultat après dépenses : <b>${eur(ca - dep)}</b> (dépenses ${eur(dep)})</div></div>
+    ${kpi('Articles vendus', nb)}${kpi('Panier moyen', eur(paniers ? caArt / paniers : 0), `${paniers} achat${paniers > 1 ? 's' : ''}`)}${kpi('Clientes', clients)}
   </div>
   <div class="card block chart-card" style="margin:12px 16px 0">
     <h3 style="margin-bottom:6px">Articles vendus et total des ventes par mois</h3>
@@ -1322,7 +1334,7 @@ function openSettings() {
     const k = b.dataset.m;
     if (k === 'pay') openPaySettings();
     if (k === 'refresh') { await loadAll(); route(); toast('Données à jour'); }
-    if (k === 'csv-c') exportCsv('commandes', S.commandes.map(c => ({ ...c, prix_total: c.prix_vente != null ? r2(montant(c)) : null, paye_par_bon: payeParBon(c) || null, reste_a_payer: c.prix_vente != null ? resteAPayer(c) : null, bons_utilises: cmdUtils(c).map(u => bonById(u.bon_id)?.reference).join(' ') })), ['id', 'type', 'article', 'version', 'taille', 'quantite', 'nb_tissus', 'tissu1', 'tissu2', 'delai', 'statut', 'cliente', 'note', 'cercle', 'prix_vente', 'prix_total', 'paye_par_bon', 'reste_a_payer', 'bons_utilises', 'date_vente', 'created_at']);
+    if (k === 'csv-c') exportCsv('commandes', S.commandes.map(c => ({ ...c, prix_article_total: c.prix_vente != null ? prixArticle(c) : null, paye_par_bon: payeParBon(c) || null, prix_paye_total: c.prix_vente != null ? r2(montant(c)) : null, bons_utilises: cmdUtils(c).map(u => bonById(u.bon_id)?.reference).join(' ') })), ['id', 'type', 'article', 'version', 'taille', 'quantite', 'nb_tissus', 'tissu1', 'tissu2', 'delai', 'statut', 'cliente', 'note', 'cercle', 'prix_vente', 'prix_article_total', 'paye_par_bon', 'prix_paye_total', 'bons_utilises', 'date_vente', 'created_at']);
     if (k === 'csv-b') exportCsv('bons-achat', S.bons.map(b => ({ ...b, montant_utilise: bonUsed(b), solde: bonSolde(b), statut: BON_ST[bonStatut(b)].l })), ['reference', 'acheteur', 'beneficiaire', 'date_achat', 'date_validite', 'montant_initial', 'montant_utilise', 'solde', 'statut', 'note']);
     if (k === 'csv-u') exportCsv('bons-utilisations', S.utilisations.map(u => { const c = S.commandes.find(x => x.id === u.commande_id); return { ...u, bon: bonById(u.bon_id)?.reference, commande: u.commande_num, article: c?.article || '(commande supprimée)', cliente: c?.cliente, etat: u.annule_le ? 'Annulée' : 'Active', annule_le: u.annule_le ? u.annule_le.slice(0, 10) : null }; }), ['bon', 'date_utilisation', 'commande', 'article', 'cliente', 'montant', 'etat', 'annule_le']);
     if (k === 'csv-d') exportCsv('depenses', S.depenses, ['date_achat', 'categorie', 'fournisseur', 'ref', 'article', 'quantite', 'prix_unitaire', 'prix_total']);
@@ -1513,7 +1525,13 @@ function bonStatut(b) {
 const bonBadge = b => { const k = bonStatut(b); return `<span class="badge ${BON_ST[k].cls}">${I.gift}${BON_ST[k].l}</span>`; };
 const cmdUtils = c => utilsActives().filter(u => u.commande_id === c.id);
 const payeParBon = c => r2(cmdUtils(c).reduce((t, u) => t + Number(u.montant), 0));
-const resteAPayer = c => r2(Math.max(0, montant(c) - payeParBon(c)));
+// Le montant d'un bon utilisé est DÉDUIT du prix payé (prix_vente) par la base : prix_vente = ce que la cliente paie encore
+const resteAPayer = c => r2(Math.max(0, montant(c)));
+const prixArticle = c => r2(montant(c) + payeParBon(c));
+async function refreshCmd(id) {
+  const { data } = await sb.from('commandes').select('*').eq('id', id).single();
+  const c = S.commandes.find(x => x.id === id); if (data && c) Object.assign(c, data);
+}
 const bonById = id => S.bons.find(b => b.id === id);
 const bonsUtilisables = () => S.bons.filter(b => bonSolde(b) > 0.004 && !bonExpire(b));
 
@@ -1527,10 +1545,10 @@ function viewBons() {
   return `
   <div class="kpis">
     <div class="card kpi big"><div class="l">Solde des bons en circulation</div><div class="v">${eur(circulation)}</div><div class="s">Marchandise encore due aux bénéficiaires (bons non expirés)</div></div>
-    <div class="card kpi"><div class="l">Bons vendus ${y ? 'en ' + y : ''}</div><div class="v">${eur(vendusPeriode.reduce((t, b) => t + Number(b.montant_initial), 0))}</div><div class="s">${vendusPeriode.length} bon${vendusPeriode.length > 1 ? 's' : ''} · encaissé</div></div>
+    <div class="card kpi"><div class="l">Bons vendus ${y ? 'en ' + y : ''}</div><div class="v">${eur(vendusPeriode.reduce((t, b) => t + Number(b.montant_initial), 0))}</div><div class="s">${vendusPeriode.length} bon${vendusPeriode.length > 1 ? 's' : ''} · compté${vendusPeriode.length > 1 ? 's' : ''} dans les ventes</div></div>
     <div class="card kpi"><div class="l">Déjà utilisés</div><div class="v">${eur(S.bons.reduce((t, b) => t + bonUsed(b), 0))}</div><div class="s">dans des commandes</div></div>
   </div>
-  <p class="hint pad-x" style="margin-top:10px">Un bon vendu n'est pas compté comme une vente : c'est la commande payée avec le bon qui compte, une seule fois, pour son prix total.</p>
+  <p class="hint pad-x" style="margin-top:10px">Un bon est compté dans les ventes le jour de son achat (même s'il expire sans être utilisé). Quand il sert, son montant est déduit du prix payé de la commande : rien n'est compté deux fois.</p>
   <div class="chips pad-x">${chip('bon-st', 'st', '', 'Tous', !f, S.bons.length)}${Object.entries(BON_ST).map(([k, v]) => chip('bon-st', 'st', k, v.l, f === k, counts[k])).join('')}</div>
   ${list.length ? `<div class="list grid2" style="margin-top:10px">${list.map(b => `
     <a class="card bon-card" href="#/bon/${b.id}">
@@ -1625,7 +1643,7 @@ async function saveBon(btn) {
 // Bloc « Paiement » dans la fiche commande
 function cmdBonBlock(c) {
   if (c.prix_vente == null) return '';
-  const us = cmdUtils(c), total = montant(c), paid = payeParBon(c), reste = resteAPayer(c);
+  const us = cmdUtils(c), total = prixArticle(c), paid = payeParBon(c), reste = resteAPayer(c);
   const canUse = reste > 0.004 && bonsUtilisables().some(b => !us.some(u => u.bon_id === b.id));
   if (!us.length && !canUse) return '';
   return `<div class="card block">
@@ -1634,9 +1652,9 @@ function cmdBonBlock(c) {
       <div><a class="ulink" href="#/bon/${b.id}"><b>${esc(b.reference)}</b></a> · ${esc(b.beneficiaire || '')}<div class="muted small">${fdate(u.date_utilisation)}</div></div>
       <div class="hist-act"><b class="nw">− ${eur(u.montant)}</b><button class="link-btn small" data-act="bon-edit-util" data-id="${u.id}">Modifier</button><button class="link-btn small danger-l" data-act="bon-cancel-util" data-id="${u.id}">Annuler</button></div></div>`; }).join('')}</div>` : ''}
     <dl class="kv pay-split" style="margin-top:${us.length ? 12 : 0}px">
-      <dt>Prix total</dt><dd>${eur(total)}</dd>
-      <dt>Payé par bon</dt><dd>${eur(paid)}</dd>
-      <dt>Reste à payer</dt><dd><b>${eur(reste)}</b></dd>
+      <dt>Prix de l'article</dt><dd>${eur(total)}</dd>
+      <dt>Payé par bon</dt><dd>− ${eur(paid)}</dd>
+      <dt>Prix payé</dt><dd><b>${eur(reste)}</b></dd>
     </dl>
     ${canUse ? `<button class="btn soft" style="width:100%;margin-top:12px" data-act="bon-use" data-id="${c.id}">${I.gift} Utiliser un bon d'achat</button>` : ''}
   </div>`;
@@ -1649,7 +1667,7 @@ function openBonUse(cmdId, utilId) {
   const used = cmdUtils(c).filter(u => !edit || u.id !== edit.id);
   const choices = edit ? [bonById(edit.bon_id)] : bonsUtilisables().filter(b => !used.some(u => u.bon_id === b.id));
   if (!choices.length) { toast('Aucun bon disponible'); return; }
-  const resteHors = r2(montant(c) - used.reduce((t, u) => t + Number(u.montant), 0)); // reste à payer sans cette utilisation
+  const resteHors = r2(montant(c) + (edit ? Number(edit.montant) : 0)); // prix payé avant cette utilisation
   const dispo = b => r2(bonSolde(b) + (edit && edit.bon_id === b.id ? Number(edit.montant) : 0));
   const maxFor = b => r2(Math.min(dispo(b), resteHors));
   let cur = choices[0];
@@ -1666,8 +1684,9 @@ function openBonUse(cmdId, utilId) {
   const inp = $('#bu-m', m);
   const calc = () => {
     const v = num(inp.value) || 0, mx = maxFor(cur);
-    $('#bu-max', m).textContent = `Maximum : ${eur(mx)} (solde du bon ${eur(dispo(cur))}, reste à payer ${eur(resteHors)})`;
-    $('#bu-calc', m).innerHTML = `<dt>Prix total</dt><dd>${eur(montant(c))}</dd><dt>Payé par bon</dt><dd>${eur(montant(c) - resteHors + v)}</dd><dt>Reste à payer</dt><dd><b>${eur(Math.max(0, resteHors - v))}</b></dd>`;
+    $('#bu-max', m).textContent = `Maximum : ${eur(mx)} (solde du bon ${eur(dispo(cur))}, prix à payer ${eur(resteHors)})`;
+    const solde = r2(dispo(cur) - v);
+    $('#bu-calc', m).innerHTML = `<dt>Prix de l'article</dt><dd>${eur(prixArticle(c))}</dd><dt>Payé par bon</dt><dd>− ${eur(prixArticle(c) - resteHors + v)}</dd><dt>Prix payé</dt><dd><b>${eur(Math.max(0, resteHors - v))}</b></dd><dt>Bon ${esc(cur.reference)}</dt><dd>${solde <= 0.004 ? '<b>épuisé</b>' : 'reste ' + eur(solde)}</dd>`;
     $('#bu-err', m).innerHTML = v > mx + 0.004 ? '<div class="msg-err">Le montant dépasse le maximum autorisé.</div>' : '';
   };
   inp.value = String(edit ? Number(edit.montant) : maxFor(cur)).replace('.', ',');
@@ -1687,6 +1706,7 @@ function openBonUse(cmdId, utilId) {
     const { data, error } = await q;
     if (error) { $('#bu-err', m).innerHTML = `<div class="msg-err">${esc(error.message)}</div>`; b.disabled = false; return; }
     if (edit) Object.assign(edit, data); else S.utilisations.push(data);
+    await refreshCmd(c.id);
     m.remove(); toast(edit ? 'Utilisation modifiée' : `${eur(v)} déduits du bon ${cur.reference}`); route();
   });
 }
@@ -1696,7 +1716,8 @@ async function cancelBonUse(utilId) {
   if (!await confirmBox(`Annuler l'utilisation de ${eur(u.montant)} du bon ${b.reference} ?`, 'Annuler l\'utilisation')) return;
   const { data, error } = await sb.from('bon_utilisations').update({ annule_le: new Date().toISOString() }).eq('id', u.id).select().single();
   if (error) { toast(error.message); return; }
-  Object.assign(u, data); toast(`Solde du bon ${b.reference} rétabli`); route();
+  Object.assign(u, data); if (u.commande_id) await refreshCmd(u.commande_id);
+  toast(`Solde du bon ${b.reference} rétabli`); route();
 }
 
 /* ============================ Navigation (retour fiable) ============================ */
