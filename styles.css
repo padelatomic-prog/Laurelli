@@ -4,9 +4,9 @@
   --olive-800:#6e5238;
   --olive-600:#9a7654;
   --sage:#c8a27a;
-  --anis:#d1ff97;
-  --anis-2:#ebffd0;
-  --anis-3:#f7ffec;
+  --anis:#e6ffc4;
+  --anis-2:#effcdc;
+  --anis-3:#f8fff0;
   --cream:#f6efe3;
   --paper:#fffdf9;
   --ink:#2e241b;
@@ -66,7 +66,7 @@ a{color:inherit;text-decoration:none}
 .action strong{font-size:18px;line-height:1.15;font-weight:800}
 .action span{font-size:12.5px;opacity:.85}
 .action.std{background:linear-gradient(160deg,#f1f3ec,#e3e7da);color:var(--ink)}
-.action.spe{background:linear-gradient(160deg,var(--anis),#bfef83);color:var(--olive-900)}
+.action.spe{background:linear-gradient(160deg,var(--anis),#d8f3b2);color:var(--olive-900)}
 
 /* ---------- Section titles ---------- */
 .section-title{display:flex;align-items:center;gap:10px;margin:22px 16px 10px;color:var(--ink-2);font-weight:700;font-size:16px}
@@ -406,7 +406,7 @@ table.dt{border-collapse:collapse;width:100%;font-size:14px;min-width:560px}
 .login .top{color:var(--olive-900)}
 .login .top img{border-color:#fff}
 .action.std{background:linear-gradient(160deg,#f8f0e3,#ead9c2);color:var(--ink)}
-.action.spe{background:linear-gradient(160deg,var(--anis),#c2f283);color:var(--olive-900)}
+.action.spe{background:linear-gradient(160deg,var(--anis),#d8f3b2);color:var(--olive-900)}
 .st-nondispo{background:#f8e1dc;color:#a2412f}
 .st-materiel{background:#f3ead6;color:#7d6020}
 .st-stock{background:#e9ddca;color:#6e5238}
@@ -493,3 +493,12 @@ table.dt{border-collapse:collapse;width:100%;font-size:14px;min-width:560px}
 .pay-split{grid-template-columns:1fr auto}
 .pay-split dd{text-align:right}
 .bon-pick{display:grid;gap:6px}
+/* Recherche : bouton × maison (Safari iPhone n'en affiche pas) */
+.search input[type=search]::-webkit-search-cancel-button{-webkit-appearance:none;display:none}
+.search-x{border:none;background:#efe7da;color:var(--ink-2);width:28px;height:28px;border-radius:50%;display:grid;place-items:center;flex:none;padding:0}
+.search-x svg{width:14px;height:14px;color:var(--ink-2)}
+.search-x[hidden]{display:none}
+/* Dashboard : période personnalisée */
+.date-range{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:8px}
+.date-range input{border:1.5px solid var(--line);border-radius:12px;background:#fff;padding:7px 9px;font-size:15px;font-weight:700;color:var(--ink-2);min-width:0;flex:1;max-width:170px}
+.date-range .flabel{min-width:0}
