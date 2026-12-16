@@ -502,3 +502,7 @@ table.dt{border-collapse:collapse;width:100%;font-size:14px;min-width:560px}
 .date-range{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:8px}
 .date-range input{border:1.5px solid var(--line);border-radius:12px;background:#fff;padding:7px 9px;font-size:15px;font-weight:700;color:var(--ink-2);min-width:0;flex:1;max-width:170px}
 .date-range .flabel{min-width:0}
+/* v13 : sans « Bienvenue », l'ensemble remonte */
+.welcome{grid-template-areas:"wp img";margin-top:-22px}
+.welcome .illus-photo{margin-top:0}
+@media (min-width:600px){.welcome{grid-template-areas:"wp img"}}

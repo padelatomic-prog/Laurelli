@@ -386,7 +386,6 @@ function viewHome() {
     ${WAVE}
   </section>
   <section class="welcome">
-    <div class="wt"><h2>Bienvenue&nbsp;!</h2>${FLOURISH}</div>
     <p class="wp">${etabli.length ? `<b>${etabli.length}</b> pièce${etabli.length > 1 ? 's' : ''} sur l'établi.` : 'Prête à créer votre prochaine pièce ?'}</p>
     <img class="illus-photo" src="/illustration.webp" alt="" width="760" height="478">
   </section>
